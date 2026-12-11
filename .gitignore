@@ -1,0 +1,26 @@
+# Dependencies & build
+node_modules/
+dist/
+.vite/
+
+# Local machine paths (never commit local dump paths)
+config.local.json
+.env.local
+
+# Extracted GTA VI game data & working caches (NEVER commit game assets!)
+public/data/
+work/
+*.rpf
+*.ttpf
+*.pso
+*.rbf
+*.glb
+*.gltf
+*.dds
+*.lmap
+*.bin
+
+# Editor & OS
+.DS_Store
+Thumbs.db
+*.log
