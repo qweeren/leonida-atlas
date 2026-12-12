@@ -24,7 +24,7 @@ const LAYER_ITEMS: { key: keyof LayerToggleState; label: string; badge: string }
   { key: 'buildings', label: '3D City Skyline', badge: 'buildings_std' },
   { key: 'hdBuildings', label: 'HD Hero Buildings', badge: 'buildings_ind' },
   { key: 'reflections', label: 'Water Reflections', badge: '3d01_refl' },
-  { key: 'countyOutlines', label: 'County Borders', badge: '5 counties' },
+  { key: 'countyOutlines', label: 'Hovered Area Outline', badge: 'hover' },
   { key: 'interiors', label: 'Interior Floorplans', badge: 'multi-floor' },
   { key: 'blips', label: 'POI Map Blips', badge: 'textures.rpf' },
   { key: 'labels', label: 'Region & POI Labels', badge: '136 GXT2' },

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { steppedDistance } from './gameZoom';
 import type {
   CameraSnapshot,
   HoverInfo,
@@ -134,6 +135,7 @@ export class MapEngine {
   private regionsGroup = new THREE.Group();
   private countyLines: { name: string; poly: RegionPolygon; line: THREE.LineLoop; mat: THREE.LineBasicMaterial }[] = [];
   private hoveredCounty: string | null = null;
+  private wheelAccum = 0;
 
   // 3D Cursor reticle & custom markers
   private reticleGroup = new THREE.Group();
@@ -330,7 +332,7 @@ export class MapEngine {
 
     if (regRes) {
       this.regions = regRes as RegionsData;
-      this.buildRegionOutlines(this.regions);
+      // Area outlines are drawn by AreaOutlineOverlay (the hovered area only, as in game).
     }
     if (poiRes) {
       this.pois = Array.isArray(poiRes) ? poiRes : poiRes.pois || [];
@@ -434,28 +436,6 @@ export class MapEngine {
       return [rings as unknown as [number, number][]];
     }
     return rings as [number, number][][];
-  }
-
-  private buildRegionOutlines(regions: RegionsData): void {
-    for (const poly of regions.counties || []) {
-      const normRings = this.normalizeRings(poly.rings as unknown as [number, number][][] | [number, number][]);
-      for (const ring of normRings) {
-        if (ring.length < 3) continue;
-        const pts = ring.map(([x, z]) => new THREE.Vector3(x, 6, z));
-        const geo = new THREE.BufferGeometry().setFromPoints(pts);
-        const mat = new THREE.LineBasicMaterial({
-          color: 0x8b9ec9,
-          transparent: true,
-          opacity: 0.42,
-          depthTest: false,
-        });
-        const line = new THREE.LineLoop(geo, mat);
-        line.renderOrder = 20;
-        this.regionsGroup.add(line);
-        this.countyLines.push({ name: poly.name, poly, line, mat });
-      }
-    }
-    this.regionsGroup.visible = this.layerToggles.countyOutlines;
   }
 
   // ---- Public API ----
@@ -1354,9 +1334,13 @@ export class MapEngine {
     this.flyAnim = null;
 
     const beforeHit = this.raycastGround(e.clientX, e.clientY);
-    const zoomFactor = Math.exp(e.deltaY * 0.00125);
+    // The game zooms in fixed steps (gameZoom.ts); one wheel notch (or 100 px of trackpad) is one step.
+    this.wheelAccum += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    const steps = Math.trunc(this.wheelAccum / 100);
+    if (steps === 0) return;
+    this.wheelAccum -= steps * 100;
     const minD = this.getMinDistanceForTarget(this.desiredTarget.x, this.desiredTarget.z);
-    const nextDist = THREE.MathUtils.clamp(this.desiredDistance * zoomFactor, minD, MAX_DISTANCE);
+    const nextDist = THREE.MathUtils.clamp(steppedDistance(this.desiredDistance, steps), minD, MAX_DISTANCE);
     const ratio = nextDist / this.desiredDistance;
     this.desiredDistance = nextDist;
 

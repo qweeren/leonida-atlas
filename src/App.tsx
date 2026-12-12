@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MapEngine } from './engine/MapEngine';
 import { HUD } from './components/HUD';
 import { LabelsOverlay, type LabelsOverlayHandle } from './components/LabelsOverlay';
+import { AreaOutlineOverlay, type AreaOutlineOverlayHandle } from './components/AreaOutlineOverlay';
 import { BlipsOverlay, type BlipsOverlayHandle } from './components/BlipsOverlay';
 import { MapIndexBlade } from './components/MapIndexBlade';
 import type {
@@ -34,6 +35,7 @@ export default function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MapEngine | null>(null);
   const labelsOverlayRef = useRef<LabelsOverlayHandle | null>(null);
+  const areaOutlineRef = useRef<AreaOutlineOverlayHandle | null>(null);
   const blipsOverlayRef = useRef<BlipsOverlayHandle | null>(null);
 
   const [loading, setLoading] = useState<{ text: string; pct: number } | null>({
@@ -102,7 +104,10 @@ export default function App() {
           setCamera(snap);
         }
       },
-      onHover: (info) => setHover(info),
+      onHover: (info) => {
+        areaOutlineRef.current?.setHover(info?.worldPos ?? null);
+        setHover(info);
+      },
       onMapClick: (pos, isShift) => {
         if (isShift || gpsModeRef.current) {
           engine.setGpsPoint(pos);
@@ -118,6 +123,7 @@ export default function App() {
         setTotalSectors(total);
       },
       onFrameLabels: (cam, w, h, zf) => {
+        areaOutlineRef.current?.updateProjections(cam, w, h, zf);
         labelsOverlayRef.current?.updateProjections(cam, w, h, zf);
       },
       onFrameBlips: (cam, w, h, zf) => {
@@ -281,6 +287,8 @@ export default function App() {
           cursor: hoveredPoi ? 'pointer' : !perspective3D ? 'none' : gpsMode ? 'crosshair' : 'grab',
         }}
       />
+
+      <AreaOutlineOverlay ref={areaOutlineRef} visible={layers.countyOutlines} />
 
       {/* Crisp 3D-Projected Official Leonida Labels */}
       <LabelsOverlay

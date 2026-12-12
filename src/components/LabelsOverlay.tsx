@@ -1,5 +1,7 @@
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from 'react';
 import * as THREE from 'three';
+import { gameZoomNorm } from '../engine/gameZoom';
+import { hoveredArea } from './AreaOutlineOverlay';
 import type { MapLabel, ThemeName } from '../types/map';
 
 export interface LabelsOverlayHandle {
@@ -85,7 +87,7 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
 
             // The game's zoom band per label (minimap config 11f6827d), in normalised pause-map zoom
             // (ZoomMin 0.04 .. ZoomMax 1.2), the same scale the blip bands use.
-            const zoomNorm = (zoomFactor - 0.04) / 1.16;
+            const zoomNorm = gameZoomNorm(zoomFactor);
             const zMin = lb.minZoom;
             const zMax = lb.maxZoom;
             const fadeIn = THREE.MathUtils.smoothstep(zoomNorm, zMin * 0.72, zMin * 1.15 + 0.004);
@@ -142,7 +144,10 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             }
 
             placed.push({ x: sx, y: sy, w: estW, h: estH });
-            el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+            // The hovered area's label measures 1.08-1.12x its point size in the captures (Downtown,
+            // Vice-Dale County); other labels exactly their size.
+            const hovered = lb.name === hoveredArea.name && hoveredArea.labelCategories.includes(lb.category);
+            el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)${hovered ? ' scale(1.1)' : ''}`;
             el.style.opacity = alpha.toFixed(2);
             el.style.pointerEvents = alpha > 0.35 ? 'auto' : 'none';
           }
@@ -177,6 +182,9 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             style={{
               opacity: 0,
               ...gameLabelStyle(styles[lb.category]),
+              // The game draws county and state names in capitals (F6 captures) though their text is
+              // mixed case and no style field differs; city, district and smaller stay as written.
+              textTransform: lb.category === 'county' || lb.category === 'state' ? 'uppercase' : undefined,
             }}
             title={`Fly to ${lb.name}`}
           >

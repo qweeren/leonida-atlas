@@ -1,5 +1,6 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { gameZoomNorm } from '../engine/gameZoom';
 import { GameTooltipCard } from './GameTooltipCard';
 import type { MapPoi } from '../types/map';
 
@@ -104,6 +105,7 @@ export const blipPx = (poi: MapPoi) => (window.innerHeight / BLIP_SIZE_RATIO_HD)
 
 // Map marker in the game's three states: icon (optionally on its badge), dot, hidden.
 const PoiMarker: React.FC<{ poi: MapPoi; px: number }> = ({ poi, px }) => {
+  const dotPx = window.innerHeight / BLIP_SIZE_RATIO_HD / 2;
   const primary = poi.color || '#d9e6f9';
   const secondary = poi.color2 || '#111111';
   return (
@@ -111,7 +113,8 @@ const PoiMarker: React.FC<{ poi: MapPoi; px: number }> = ({ poi, px }) => {
       <span className="gta-blip-full">
         {poi.badge ? (
           <>
-            <span style={tinted('/data/blips/blip_location_bg.png', primary, px)} />
+            {/* blip_location_bg_tail: Size 128 in the sprite table, so twice the blip size; its body is centred 4/128 below the sprite's centre. */}
+            <span style={{ ...tinted('/data/blips/blip_location_bg_tail.png', primary, 2 * px), left: -px / 2, top: -px / 2 - px / 16 }} />
             <span style={{ position: 'relative', display: 'flex' }}>
               <BlipIcon sprite={poi.sprite} color={secondary} size={px} />
             </span>
@@ -122,7 +125,12 @@ const PoiMarker: React.FC<{ poi: MapPoi; px: number }> = ({ poi, px }) => {
           </span>
         )}
       </span>
-      <span className="gta-blip-dot" style={tinted('/data/blips/blip_store_pip.png', primary, px)} />
+      {/* Dots measure 20 px of the pip's 46 at 2160 lines whatever the style's scale (F6 captures):
+          the pip sprite at half the unscaled blip size. */}
+      <span
+        className="gta-blip-dot"
+        style={{ ...tinted('/data/blips/blip_store_pip.png', primary, dotPx), left: (px - dotPx) / 2, top: (px - dotPx) / 2 }}
+      />
     </>
   );
 };
@@ -203,7 +211,7 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
 
           // The game's zoom bands per blip style: icon above pip[1], dot from pip[0] to pip[1],
           // hidden below pip[0]. Styles without a band use the base style's (0.1, 0.4).
-          const zoomNorm = (zoomFactor - 0.04) / 1.16;
+          const zoomNorm = gameZoomNorm(zoomFactor);
 
           for (let i = 0; i < filteredPois.length; i++) {
             const el = itemRefs.current[i];

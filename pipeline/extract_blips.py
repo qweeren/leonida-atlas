@@ -602,7 +602,7 @@ def main() -> None:
         if src.exists() and not (out_blips / p["sprite"]).exists():
             shutil.copy2(src, out_blips / p["sprite"])
             copied += 1
-    for extra in ("blip_store_pip", "blip_location_bg"):
+    for extra in ("blip_store_pip", "blip_location_bg", "blip_location_bg_tail"):
         shutil.copy2(raw_dir / f"{extra}.png", out_blips / f"{extra}.png")
     print(f"[blips] Added {added} named interiors; {sum(1 for p in pois if p['legend'])} POIs have a game legend.")
 
