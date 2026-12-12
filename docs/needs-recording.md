@@ -71,3 +71,13 @@ Only the specialty script lists the specialty values; `Specialty` itself and the
 appear nowhere, and the specialty script has no per-store records (no store name, interior key or
 position). Which store gets which row is decided in script code, so the next step would be decoding
 the script bytecode of `002a66000.rsc` and the map menu script.
+
+Script bytecode attempt (2026-12-12). The `.rsc` scripts are resources with pointers based at
+0x50000000. The header gives: code at +0xe8 (from 0x180, length at +0xbc), the native count at
++0xb8, and two 8-byte tables at +0xa8/+0xb0 holding the native ids. The code is encoded: all 256
+byte values are used, there is no fixed XOR period, and every script starts `37 ab ..`. The native
+ids are encoded per script: none are shared between scripts, none appear in the exe, and GTA V's
+rotate-by-(code size + index) and XOR/add with the second table were tried and failed. The exe's
+code is decrypted, and capstone can disassemble it. There are no VM strings, and 268 large
+switches were found. Next step: find the interpreter in the exe and recover the opcode and native
+decoding from it.
