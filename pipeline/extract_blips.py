@@ -331,10 +331,34 @@ def description_pairs(text: dict[int, str]) -> dict[int, int]:
     return pairs
 
 
-def attach_descriptions(pois: list[dict], text: dict[int, str]) -> int:
+def map_menu_script_labels(cfg: dict) -> set[int]:
+    """Text labels the map menu script uses. The pause map's tooltip card is filled by script
+    (UiTooltipCardDataProvider); compiled scripts are the resources of
+    pack/story000/story000_script.rpf that only its table of contents lists (`sixng toc-extract`).
+    Each holds a sorted table of the text-label hashes it uses. The map menu script is the one
+    that uses the event channel MAP_MENU. The table isn't 4-aligned, so this returns the u32 at
+    every byte offset: a superset of its labels."""
+    out_dir = ROOT / "work" / "story_script_toc"
+    if not out_dir.exists():
+        print("[blips] Extracting story scripts (story000_script.rpf, by table of contents)...")
+        subprocess.run([cfg["sixngExe"], "--game", cfg["gameDir"], "--work", cfg["sixngWorkDir"], "--quiet",
+                        "toc-extract", "pack/story000/story000_script.rpf", "-o", str(out_dir)], check=True)
+    channel = joaat("MAP_MENU").to_bytes(4, "little")
+    scripts = [b for f in sorted(out_dir.rglob("*.rsc")) if channel in (b := f.read_bytes())]
+    if len(scripts) != 1:
+        print(f"[blips] map menu script: expected 1 script using MAP_MENU, found {len(scripts)}")
+        return set()
+    b = scripts[0]
+    return {int.from_bytes(b[o:o + 4], "little") for o in range(len(b) - 3)}
+
+
+def attach_descriptions(pois: list[dict], text: dict[int, str], script_labels: set[int] | None = None) -> int:
     """Give POIs the game's description. Order: the POI's own label, then a branch name
     "Name - Area" whose area label (labels.json) is nearest, then an exact name match when
-    every match agrees. Branch matches also take the branch's full name, as the game's card."""
+    every match agrees. Branch matches also take the branch's full name, as the game's card.
+    Last, for a named interior: its full name, as the card shows it (blip "Richardson Jewelry",
+    card "Richardson Jewelry & Diamonds"): the one name with a description that extends the
+    POI's name and that the map menu script uses (script_labels)."""
     pairs = description_pairs(text)
     by_name: dict[str, list[int]] = {}
     for h in pairs:
@@ -371,6 +395,15 @@ def attach_descriptions(pois: list[dict], text: dict[int, str]) -> int:
             descs = {text[pairs[h]] for h in by_name[p["name"]]}
             if len(descs) == 1:
                 desc = descs.pop()
+        if not desc and label and script_labels:
+            prefix = p["name"] + " "
+            full = [(n, hs) for n, hs in by_name.items() if n.startswith(prefix)
+                    and not n.startswith(p["name"] + " - ") and any(h in script_labels for h in hs)]
+            if len(full) == 1:
+                descs = {text[pairs[h]] for h in full[0][1] if h in script_labels}
+                if len(descs) == 1:
+                    desc = descs.pop()
+                    p["name"] = full[0][0]
         if desc:
             p["description"] = desc
             done += 1
@@ -606,7 +639,7 @@ def main() -> None:
         shutil.copy2(raw_dir / f"{extra}.png", out_blips / f"{extra}.png")
     print(f"[blips] Added {added} named interiors; {sum(1 for p in pois if p['legend'])} POIs have a game legend.")
 
-    print(f"[blips] {attach_descriptions(pois, gxt)} POIs have a game description.")
+    print(f"[blips] {attach_descriptions(pois, gxt, map_menu_script_labels(cfg))} POIs have a game description.")
 
     # One entry per id (map_locations_poi lists some places twice).
     unique: dict[str, dict] = {}
