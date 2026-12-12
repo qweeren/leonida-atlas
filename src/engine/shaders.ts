@@ -71,7 +71,8 @@ export const MINIMAP_VERTEX_SHADER = /* glsl */ `
       float baseH = min(pos.y, 1.5);
       pos.y = baseH + (pos.y - baseH) * uHeightScale + uYOffset;
     } else {
-      pos.y = pos.y * mix(0.12, 1.0, uHeightScale) + uYOffset;
+      // Layer lift is applied before the 2D squash so layers keep their 3D order (water under land).
+      pos.y = (pos.y + uYOffset) * mix(0.12, 1.0, uHeightScale);
     }
 
     vec4 worldPos = modelMatrix * vec4(pos, 1.0);
