@@ -21,6 +21,10 @@ import type {
   ThemeName,
 } from '../types/map';
 import { LayerPanel } from './LayerPanel';
+import { HeaderTabs } from './HeaderTabs';
+
+// Below the game's header (HeaderTabs: background ends at 184 units of its 3840 x 480 viewbox).
+const BELOW_HEADER = 'calc(min(100vw / 3840, 100vh / 480) * 184 + 12px)';
 
 interface HUDProps {
   camera: CameraSnapshot;
@@ -70,13 +74,6 @@ const PRESETS = [
   { label: 'All Leonida', x: -3157, z: -1400, dist: 17500 },
 ];
 
-const PAUSE_TABS = [
-  { id: 'char', label: 'JASON & LUCIA' },
-  { id: 'map', label: 'MAP' },
-  { id: 'brief', label: 'BRIEF' },
-  { id: 'progress', label: 'PROGRESS' },
-] as const;
-
 function getLodTierName(zoomFactor: number): { label: string; color: string } {
   if (zoomFactor < 0.08) return { label: 'STATE OVERVIEW', color: '#7dd3fc' };
   if (zoomFactor < 0.20) return { label: 'COUNTY & HIGHWAYS', color: '#22e8cd' };
@@ -123,7 +120,6 @@ export const HUD: React.FC<HUDProps> = ({
   onResetNorth,
 }) => {
   const [layersOpen, setLayersOpen] = useState(false);
-  const [tabToast, setTabToast] = useState<string | null>(null);
   const crosshairRef = useRef<HTMLImageElement | null>(null);
   const cursorUnit = Math.min(window.innerWidth / 3840, window.innerHeight / 2160);
 
@@ -142,14 +138,6 @@ export const HUD: React.FC<HUDProps> = ({
     window.addEventListener('pointermove', onMove, { passive: true });
     return () => window.removeEventListener('pointermove', onMove);
   }, [perspective3D]);
-
-  const handlePauseTabClick = (tabId: string, label: string) => {
-    if (tabId === 'map') return;
-    setTabToast(`${label} — Map view active in Leonida Atlas`);
-    window.setTimeout(() => {
-      setTabToast((prev) => (prev?.startsWith(label) ? null : prev));
-    }, 2200);
-  };
 
   const formatDist = (m: number) => {
     const miles = m / 1609.344;
@@ -195,27 +183,12 @@ export const HUD: React.FC<HUDProps> = ({
         />
       )}
 
-      {/* ====================================================================
-          TOP HEADER BAR (Authentic GTA VI Pause Menu: #20202c gradient)
-          ==================================================================== */}
-      <header
-        className="gta-header-bar"
-        style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 56,
-          zIndex: 34,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '0 16px',
-          gap: 12,
-        }}
-      >
-        {/* Left: Map Index Toggle + Brand */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      {/* Pause menu header from the game's UI data. */}
+      <HeaderTabs />
+
+      {/* App tools (not part of the game's menu), kept below the game's header. */}
+      <div style={{ position: 'fixed', top: BELOW_HEADER, right: 16, zIndex: 34 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <button
             onClick={onToggleMapIndex}
             className={`hud-btn ${mapIndexOpen ? 'hud-btn-active' : ''}`}
@@ -226,92 +199,6 @@ export const HUD: React.FC<HUDProps> = ({
             <span>INDEX</span>
             <span className="gta-keycap" style={{ marginLeft: 2 }}>Tab</span>
           </button>
-
-          <div
-            className="font-display"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 7,
-              fontSize: 13,
-              fontWeight: 800,
-              letterSpacing: '0.14em',
-              color: '#e6e6e6',
-            }}
-          >
-            <span
-              style={{
-                width: 22,
-                height: 22,
-                borderRadius: 6,
-                background: 'linear-gradient(135deg, #fd8ab4, #22e8cd)',
-                color: '#111111',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontSize: 11,
-                fontWeight: 900,
-              }}
-            >
-              VI
-            </span>
-            <span className="hidden sm:inline">LEONIDA</span>
-          </div>
-        </div>
-
-        {/* Center: Official 4 Pause Menu Tabs */}
-        <nav
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 22,
-            height: '100%',
-            opacity: mapIndexOpen ? 0.42 : 1,
-            transition: 'opacity 180ms ease',
-          }}
-        >
-          <span className="gta-keycap" style={{ opacity: 0.65 }}>LB</span>
-          {PAUSE_TABS.map((t) => {
-            const active = t.id === 'map';
-            return (
-              <button
-                key={t.id}
-                onClick={() => handlePauseTabClick(t.id, t.label)}
-                className="font-display"
-                style={{
-                  position: 'relative',
-                  height: '100%',
-                  background: 'transparent',
-                  border: 'none',
-                  cursor: active ? 'default' : 'pointer',
-                  color: active ? '#fd8ab4' : '#e6e6e6',
-                  fontSize: 14,
-                  fontWeight: active ? 800 : 600,
-                  letterSpacing: '0.12em',
-                  padding: '0 4px',
-                  transition: 'color 140ms ease',
-                }}
-              >
-                {t.label}
-                {active && (
-                  <span
-                    className="gta-tab-underline"
-                    style={{
-                      position: 'absolute',
-                      left: -14,
-                      right: -14,
-                      bottom: 0,
-                    }}
-                  />
-                )}
-              </button>
-            );
-          })}
-          <span className="gta-keycap" style={{ opacity: 0.65 }}>RB</span>
-        </nav>
-
-        {/* Right: Compact Utility Icons */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <button
             onClick={onToggle3D}
             className={`hud-btn ${perspective3D ? 'hud-btn-active' : ''}`}
@@ -352,34 +239,14 @@ export const HUD: React.FC<HUDProps> = ({
             <span>LAYERS</span>
           </button>
         </div>
-      </header>
-
-      {/* Subtle Pause Tab Toast */}
-      {tabToast && (
-        <div
-          className="gta-prompt-strip"
-          style={{
-            position: 'fixed',
-            top: 66,
-            left: '50%',
-            transform: 'translateX(-50%)',
-            zIndex: 45,
-            padding: '7px 14px',
-            fontSize: 12,
-            fontWeight: 600,
-            color: '#fd8ab4',
-          }}
-        >
-          {tabToast}
-        </div>
-      )}
+      </div>
 
       {/* Quick Jump Presets + Active GPS Card (top-left below header when Index is closed) */}
       {!mapIndexOpen && (
         <div
           style={{
             position: 'fixed',
-            top: 68,
+            top: BELOW_HEADER,
             left: 16,
             zIndex: 24,
             display: 'flex',

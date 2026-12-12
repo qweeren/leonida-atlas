@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { MapPoi } from '../types/map';
+import { background, loadStyles, text, type Styles } from './uiStyle';
 
 /**
  * The pause map's tooltip card, built from the game's UI data (no invented styling):
@@ -11,55 +12,9 @@ import type { MapPoi } from '../types/map';
  * A place with a description gets the card (PRE_ToolTipCard: TXT_Header + TXT_Info); otherwise the
  * map's single-line label (PRE_TooltipLabel, the hovered name). Not shown because the data that
  * fills them comes from game code we don't have: header icon, mission band, labels, prompts, fade.
+ * The title is drawn in capitals (VODKA captures work/vodka/capture-ui, shots 4 and 6); no style field
+ * says so, so the game's code uppercases it, as it does for the header tabs and county labels.
  */
-
-type TextStyle = {
-  font: string; size: number; tracking: number; leading: number;
-  maxLines: number; wrap: boolean; ellipsis: string;
-};
-type Colour = { color: string; alpha: number };
-type Style = {
-  text?: TextStyle;
-  fill?: Colour;
-  gradient?: { rotation: number; stops: (Colour & { ratio: number })[] };
-  stroke?: Colour & { thickness: number };
-  layout?: { width?: number };
-};
-type Styles = Record<string, Style>;
-
-let stylesPromise: Promise<Styles> | null = null;
-const loadStyles = () =>
-  (stylesPromise ??= fetch('/data/ui_styles.json').then((r) => r.json() as Promise<Styles>));
-
-const rgba = ({ color, alpha }: Colour) => {
-  const n = parseInt(color.slice(1), 16);
-  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
-};
-
-// Scaleform gradient Rotation 0 runs top->bottom, -90 left->right: CSS angle = 180 + Rotation.
-const background = (st: Style, u: number): React.CSSProperties => ({
-  background: st.gradient
-    ? `linear-gradient(${180 + st.gradient.rotation}deg, ${st.gradient.stops
-        .map((s) => `${rgba(s)} ${s.ratio * 100}%`)
-        .join(', ')})`
-    : st.fill && rgba(st.fill),
-  boxShadow: st.stroke ? `inset 0 0 0 ${st.stroke.thickness * u}px ${rgba(st.stroke)}` : undefined,
-});
-
-// Line advance = font ascent + descent (em, from the font) * size, plus the style's leading.
-const text = (st: Style, u: number): React.CSSProperties => {
-  const t = st.text!;
-  return {
-    fontFamily: `'${t.font}'`,
-    fontSize: t.size * u,
-    letterSpacing: t.tracking * u,
-    lineHeight: `calc(var(--lh-${t.font}) * ${t.size * u}px + ${t.leading * u}px)`,
-    color: st.fill ? rgba(st.fill) : undefined,
-    whiteSpace: t.wrap ? 'normal' : 'nowrap',
-    overflow: 'hidden',
-    textOverflow: t.ellipsis ? 'ellipsis' : undefined,
-  };
-};
 
 function useUnit() {
   // VB_Center is a 2409 x 2160 viewbox scaled to fit the screen.
@@ -114,7 +69,9 @@ export const GameTooltipCard: React.FC<{ poi: MapPoi }> = ({ poi }) => {
       <div style={{ padding: `${20 * u}px ${40 * u}px` }}>
         {/* GRD_Tip_Header (bottom 8) > TXT_Header: MENU_SUBHEADER, bottom -12 */}
         <div style={{ marginBottom: 8 * u }}>
-          <div style={{ ...text(styles.MENU_SUBHEADER, u), marginBottom: -12 * u }}>{poi.name}</div>
+          <div style={{ ...text(styles.MENU_SUBHEADER, u), marginBottom: -12 * u, textTransform: 'uppercase' }}>
+            {poi.name}
+          </div>
         </div>
         {/* TXT_Info: HUD_TOOLTIP_CARD_TEXT, top 8, bottom 4, max height 860 */}
         <div style={{ ...text(styles.HUD_TOOLTIP_CARD_TEXT, u), marginTop: 8 * u, marginBottom: 4 * u, maxHeight: 860 * u }}>

@@ -122,7 +122,14 @@ def rbf_to_xml(b: bytes) -> str:
 APP_STYLES = [
     "TOOLTIP_CARD_HORIZONTAL_GRADIENT", "TOOLTIP_CARD_LAYOUT_PARAMS", "MENU_SUBHEADER",
     "HUD_TOOLTIP_CARD_TEXT", "MENU_TEXT_NEUTRAL_ENABLED", "MAP_CROSSHAIR_TEXTURE",
+    # Pause menu header (SCRN_Main > SFZ_Tabs): background, tab text, active-tab underline.
+    "HEADER_TAB_GROUP_BACKGROUND_GRADIENT", "HEADER_TAB_ACTIVE", "HEADER_TAB_INACTIVE",
+    "DIVIDER_THEME_GRADIENT_CENTRAL",
 ]
+
+
+# Text keys of the pause menu header tabs (SFZ_Tabs > STACK_TabGroups > TXT_Tab), in order.
+APP_TEXT = ["PLYRM_TAB_CHAR", "PLYRM_TAB_MAP", "PLYRM_TAB_BRIEF", "PLYRM_TAB_PROG"]
 
 
 def joaat(s: str) -> int:
@@ -238,6 +245,13 @@ def main() -> None:
         st["image"] = f"/data/ui/{name}.png"
     dest.write_text(json.dumps(styles, indent=1), encoding="utf-8")
     print(f"[ui] Wrote {len(styles)} resolved styles to {dest}.")
+
+    # UI strings the app shows, by text key, from the English text table (data.rpf@19be010).
+    raw = json.loads((ROOT / "work" / "meta" / "text" / "data" / "19be010.json").read_text(encoding="utf-8"))
+    table = {int(k, 16): v for k, v in raw.get("strings", raw.get("entries", raw)).items() if isinstance(v, str)}
+    texts = {k: table[joaat(k)] for k in APP_TEXT if joaat(k) in table}
+    (ROOT / "public" / "data" / "ui_text.json").write_text(json.dumps(texts, indent=1), encoding="utf-8")
+    print(f"[ui] Wrote {len(texts)} UI strings.")
 
 
 if __name__ == "__main__":

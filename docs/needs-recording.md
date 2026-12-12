@@ -29,3 +29,21 @@ from the game files.
 - **Dot size (9)**: 20 px of the pip's 46 at 2160 lines for every style: the pip at half the unscaled blip size.
 - **Badge (7)**: blips with a badge use `blip_location_bg_tail` (Size 128, so 2x the blip size; pin tail), not `blip_location_bg`. Body 45 px wide at 2160 for stores (scale 0.9), as the formula gives.
 - **Still open**: 1 (cursor motion), 2, 3, 4 (the ramp: icon size didn't change between the captured zooms), 5, 8, and the dot->icon and outline fades (a capture is 3 frames; transitions need longer runs).
+
+## GUI parity pass against the F6 captures (pause menu chrome)
+
+What each element in the captures comes from, and what's built:
+
+| Element | Defined in | Status |
+|---------|-----------|--------|
+| Header bar + tabs (JASON & LUCIA / MAP / BRIEF / PROGRESS) | `SCRN_Main` (data.rpf@11ed2000) > `SFZ_Tabs` > `VB_TopCenter`; styles `HEADER_TAB_*`, `DIVIDER_THEME_GRADIENT_CENTRAL`; text keys `PLYRM_TAB_*` | Built (`src/components/HeaderTabs.tsx`). Glyph widths match the capture within 4 units. |
+| Header residuals | not in the UI data | Capture has ~15 more units between tabs (ink gaps 96/97/97 vs 82) and the active underline ~19 lower (141-144 vs 122-125). The card text shows no such padding, so it isn't a general text gutter; likely the tab item control and the input-icon row height. |
+| Tab keycaps (Tab / Q) | `ICON_Left` / `ICON_right`, `~INPUT_FRONTEND_LB~` / `RB` | Not drawn: input icons are rendered by game code; glyph textures and size not found. |
+| Capitals | none (fonts have lowercase, no style field) | Tabs, card title, county labels and the prompt list are drawn in capitals in the captures; applied to tabs and the card title. |
+| Clock (10:48 pm) | `SFZ_Tabs` > `VB_TopLeft` > `PRE_Clock`, style `OVERLAY_CLOCK` | Not built: the time is game state. |
+| Cash ($18,083 / $2,666) | `map_scripted_overlay` (11ed8000) > `STACK_Cash_Counters_Container` | Not built: player state; the counter text is a Scaleform object (`OBJ_CashBankedCounter`). |
+| Prompt list (RECENTER / 2D VIEW / ADD MARKER / SET DESTINATION / EXIT) | hints of `uiScreenHotkeyBehavior` items (`IB_RESETMAPCAM`, `IB_USE2DMAP`/`IB_USE3DMAP`, `IB_ADD_PLAYER_MARKER`, `IB_WAYPOINT`, `IB_EXIT`) | Not built: the list that draws the hints isn't in any decoded prefab or screen (native). |
+| Filter rail (left icons + E) | map index `SP_Filter_Toolbar` > `map_scripted/controls/filter_toolbar_item` (148 x 96) | Not built yet. |
+| Card info rows (FEATURES / SECURITY / TAKE VALUE) and prompt (F INVITE JASON) | `SP_Info_Additional` (info_items/*), `SP_Tooltip_Action_Prompt` | Not built: values come from script. |
+| Card title | full store name, e.g. `Richardson Jewelry & Diamonds` (6a9ef610, paired with the description) | Our POI has the short blip name (`Richardson Jewelry`) and so no description. The store -> full-name link isn't in decoded PSO (likely script); a prefix match gets 19 POIs but also wrong ones (Gellhorn Raceway -> a time trial, Shrimp and Save -> a van), so it isn't applied. |
+| Distance tag (1.39 mi) | not `map_scripted_cursor_tag` (that is the single-line name label) | Still open (3). |
