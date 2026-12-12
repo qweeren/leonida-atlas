@@ -116,6 +116,7 @@ def main() -> None:
     state = None
     counties = []
     districts = []
+    neighborhoods = []
 
     for line in loc_file.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -154,6 +155,15 @@ def main() -> None:
                 "rings": ring,
                 "bbox": bbox,
             })
+        elif "map_regions_50_neighborhoods" in fn and name:
+            # The pause map outlines the hovered area; in the reference this is a neighbourhood.
+            ring, bbox = convert_ring(sh["verts"])
+            neighborhoods.append({
+                "id": d.get("location_hash") or f"0x{joaat(lbl):08x}",
+                "name": name,
+                "rings": ring,
+                "bbox": bbox,
+            })
 
     out_path = ROOT / "public" / "data" / "regions.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -161,11 +171,12 @@ def main() -> None:
         "state": state,
         "counties": counties,
         "districts": districts,
+        "neighborhoods": neighborhoods,
     }
     out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     print(
         f"[regions] Wrote state={state['name'] if state else None}, "
-        f"{len(counties)} counties, {len(districts)} districts to {out_path}."
+        f"{len(counties)} counties, {len(districts)} districts, {len(neighborhoods)} neighborhoods to {out_path}."
     )
 
 
