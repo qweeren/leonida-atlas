@@ -202,7 +202,10 @@ export const WATER_FRAGMENT_SHADER = /* glsl */ `
     // a 0.15 shoreline term is added, and +-1/255 dither is applied.
     // The water texture itself is not extracted yet: its blend is approximated with
     // the palette's own light-water variant, animated with the same noise.
-    vec2 uv1 = gl_FragCoord.xy * 0.0285 + vec2(uTime * 0.6, -uTime * 0.35);
+    // The game wobbles a screen-sized texture it renders from the map (slot t75), so the
+    // pattern you see is anchored to the world, not the screen. Without that texture, put
+    // the noise in world space (one cell ~ 35 game pixels at mid zoom ~ 60 m).
+    vec2 uv1 = vWorldPos.xz * (1.0 / 60.0) + vec2(uTime * 0.6, -uTime * 0.35);
     float n = quinticNoise(uv1) * 0.6 + quinticNoise(uv1 * 2.3 + 7.0) * 0.4;
     vec3 texCol = vec3(0.510, 0.761, 0.851); // #82c2d9, palette water col1 variant 1
     vec3 color = baseColor + (texCol - baseColor) * (0.175 * n);
