@@ -1,7 +1,6 @@
 @font-face { font-family: 'GTA Art Deco'; src: url('/fonts/gta_art_deco_bold.ttf') format('truetype'); font-weight: 700; }
 @font-face { font-family: 'GTA Art Deco Condensed'; src: url('/fonts/gta_art_deco_condensed_bold.ttf') format('truetype'); font-weight: 700; }
 @font-face { font-family: 'Futura Book'; src: url('/fonts/futura_book.ttf') format('truetype'); }
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&display=swap');
 
 *,
 *::before,

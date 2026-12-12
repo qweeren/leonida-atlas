@@ -159,6 +159,8 @@ export default function App() {
     };
   }, []);
 
+  const handleCloseMapIndex = useCallback(() => setMapIndexOpen(false), []);
+
   const handleToggle3D = useCallback(() => {
     setPerspective3D((prev) => {
       const next = !prev;
@@ -305,7 +307,6 @@ export default function App() {
         visible={layers.blips}
         activeTab={activeTab}
         selectedPoiId={selectedId}
-        cursorWorldPos={hover?.worldPos ?? null}
         onSelectPoi={handleSelectPoi}
         onSetDestination={handleSetPoiDestination}
         onHoveredPoiChange={setHoveredPoi}
@@ -314,7 +315,7 @@ export default function App() {
       {/* Collapsible Left Map Index Blade */}
       <MapIndexBlade
         open={mapIndexOpen}
-        onClose={() => setMapIndexOpen(false)}
+        onClose={handleCloseMapIndex}
         activeTab={activeTab}
         onChangeTab={setActiveTab}
         pois={pois}

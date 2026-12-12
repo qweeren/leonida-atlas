@@ -28,6 +28,8 @@ import {
   type OutlinePostUniforms,
 } from './shaders';
 import { fetchLmap, type ParsedLayerGroup } from './TileLoader';
+import { fetchJson, fetchJsonOptional } from './dataCache';
+import { takeBootContext } from './boot';
 import { RoadRouter } from './Router';
 
 // Palette values are sRGB and the shaders write them unconverted, so keep them raw.
@@ -115,13 +117,17 @@ export class MapEngine {
   private layerMaterials = new Map<number, THREE.ShaderMaterial>();
   private layerMeshes = new Map<number, THREE.Mesh[]>();
   private layerToggles: LayerToggleState = { ...DEFAULT_LAYERS };
+  private layerOpacity: number[] = [];
+  private lastSnap: CameraSnapshot | null = null;
 
   // Spatial sector streaming state
   private loadedSectors = new Set<string>();
   private pendingSectors = new Set<string>();
   private sectorQueue: SectorInfo[] = [];
   private activeFetches = 0;
-  private readonly maxConcurrentFetches = 4;
+  private readonly maxConcurrentFetches = 6;
+  // Parsed sectors waiting to be added; one per frame so a frame never uploads several at once.
+  private sectorAdds: { sector: SectorInfo; groups: ParsedLayerGroup[] }[] = [];
 
   // Multi-floor interior streaming state
   private interiorMaterial!: THREE.ShaderMaterial;
@@ -181,6 +187,8 @@ export class MapEngine {
   private lastPointer = { x: 0, y: 0 };
   private pointerDownPos = { x: 0, y: 0 };
   private keysPressed = new Set<string>();
+  private kbForward = new THREE.Vector3();
+  private kbRight = new THREE.Vector3();
   private raycaster = new THREE.Raycaster();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
@@ -219,6 +227,7 @@ export class MapEngine {
     this.camera = new THREE.PerspectiveCamera(CAMERA_FOV, w / h, CAMERA_NEAR, CAMERA_FAR);
 
     this.renderer = new THREE.WebGLRenderer({
+      ...takeBootContext(),
       antialias: true,
       powerPreference: 'high-performance',
       logarithmicDepthBuffer: true,
@@ -309,38 +318,26 @@ export class MapEngine {
   }> {
     this.callbacks.onLoadingProgress?.('Loading Leonida metadata & palettes...', 10);
 
-    const [palRes, manRes, labRes] = await Promise.all([
-      fetch('/data/palettes.json'),
-      fetch('/data/manifest.json'),
-      fetch('/data/labels.json'),
-    ]);
-    if (!palRes.ok || !manRes.ok || !labRes.ok) {
+    // Every request starts now (most are already in flight from index.html's preloads); geometry is
+    // added as each file arrives instead of one file after another.
+    const palP = fetchJson<PalettesData>('/data/palettes.json');
+    const manP = fetchJson<ManifestData>('/data/manifest.json');
+    const labP = fetchJson<{ labels?: MapLabel[] }>('/data/labels.json');
+    const regP = fetchJsonOptional<RegionsData>('/data/regions.json');
+    const poiP = fetchJsonOptional<MapPoi[] | { pois?: MapPoi[] }>('/data/pois.json');
+    const intP = fetchJsonOptional<InteriorsManifest>('/data/interiors_manifest.json');
+    const roadsP = this.router.load('/data/roads.bin');
+
+    let palettes: PalettesData, manifest: ManifestData;
+    try {
+      [palettes, manifest] = await Promise.all([palP, manP]);
+    } catch {
       throw new Error('Map data missing in public/data/. Run `npm run extract` first.');
     }
-
-    this.palettes = await palRes.json();
-    this.manifest = await manRes.json();
-    const labJson = await labRes.json();
-    this.labels = labJson.labels || [];
-
-    // Gracefully load optional enhanced datasets (regions, POIs, interiors manifest)
-    const [regRes, poiRes, intRes] = await Promise.all([
-      fetch('/data/regions.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch('/data/pois.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch('/data/interiors_manifest.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    ]);
-
-    if (regRes) {
-      this.regions = regRes as RegionsData;
-      // Area outlines are drawn by AreaOutlineOverlay (the hovered area only, as in game).
-    }
-    if (poiRes) {
-      this.pois = Array.isArray(poiRes) ? poiRes : poiRes.pois || [];
-    }
-    if (intRes) {
-      this.interiorsManifest = intRes as InteriorsManifest;
-      this.updateInteriorPalette();
-    }
+    this.palettes = palettes;
+    this.manifest = manifest;
+    const overviewP = fetchLmap(`/data/${this.manifest.overview.file}`);
+    const buildingsP = this.manifest.buildings ? fetchLmap(`/data/${this.manifest.buildings.file}`) : Promise.resolve([]);
 
     this.initMaterials();
     this.parseHashCamera();
@@ -348,28 +345,43 @@ export class MapEngine {
       this.pitch = this.computeAutoPitch(this.distance);
       this.desiredPitch = this.pitch;
     }
+    this.updateCameraPosition();
+    // Sectors for the starting view stream alongside the overview rather than after it.
+    this.updateSectorStreaming(true);
+    // Shader programs compile (in parallel, off the draw path) while geometry is still downloading.
+    const compiled = this.precompile();
 
-    // 1. Load overview.lmap
+    const [labJson, regRes, poiRes, intRes] = await Promise.all([labP.catch(() => ({ labels: [] })), regP, poiP, intP]);
+    this.labels = labJson.labels || [];
+    if (regRes) {
+      this.regions = regRes;
+      // Area outlines are drawn by AreaOutlineOverlay (the hovered area only, as in game).
+    }
+    if (poiRes) {
+      this.pois = Array.isArray(poiRes) ? poiRes : poiRes.pois || [];
+    }
+    if (intRes) {
+      this.interiorsManifest = intRes;
+      this.updateInteriorPalette();
+    }
+
     this.callbacks.onLoadingProgress?.('Streaming 3D terrain & ocean geometry...', 35);
-    const overviewGroups = await fetchLmap(`/data/${this.manifest.overview.file}`);
+    const buildingsAdded = buildingsP.then((g) => {
+      if (!this.disposed) this.addGroupsToScene(g, 'buildings');
+    });
+    const overviewGroups = await overviewP;
+    await compiled;
     this.addGroupsToScene(overviewGroups, 'overview');
 
     // Start render loop immediately
     this.clock.start();
     this.animate();
 
-    // 2. Load buildings.lmap
     this.callbacks.onLoadingProgress?.('Streaming 3D city skylines...', 72);
-    if (this.manifest.buildings) {
-      const bldgGroups = await fetchLmap(`/data/${this.manifest.buildings.file}`);
-      this.addGroupsToScene(bldgGroups, 'buildings');
-    }
-
-    // 3. Load road graph
-    this.callbacks.onLoadingProgress?.('Loading GPS road network...', 90);
-    const roadsReady = await this.router.load('/data/roads.bin');
+    const [roadsReady] = await Promise.all([roadsP, buildingsAdded]);
 
     this.callbacks.onLoadingProgress?.('Ready', 100);
+    this.markOnce('atlas:ready');
     this.callbacks.onReady?.({
       overviewTris: this.manifest.overview.triangles + (this.manifest.buildings?.triangles || 0),
       totalSectors: this.manifest.sectors.length,
@@ -377,6 +389,7 @@ export class MapEngine {
     });
 
     this.updateSectorStreaming(true);
+    if (this.activeFetches === 0 && this.sectorQueue.length === 0 && this.sectorAdds.length === 0) this.markOnce('atlas:sectors-settled');
 
     return {
       manifest: this.manifest,
@@ -401,6 +414,34 @@ export class MapEngine {
       this.layerMeshes.set(def.id, []);
     }
     this.updateSunUniforms();
+  }
+
+  // Compiles every map program up front with KHR_parallel_shader_compile (compileAsync), against the
+  // same render target and attribute layout the real draws use, so no frame stalls on a compile when
+  // a layer first fades in.
+  private async precompile(): Promise<void> {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Int8Array(9), 3, true));
+    geo.setAttribute('aColor0', new THREE.BufferAttribute(new Uint8Array(12), 4, true));
+    geo.setAttribute('aColor1', new THREE.BufferAttribute(new Uint8Array(12), 4, true));
+    geo.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2]), 1));
+    const world = new THREE.Scene();
+    for (const mat of [...this.layerMaterials.values(), this.interiorMaterial]) {
+      const m = new THREE.Mesh(geo, mat);
+      m.frustumCulled = false;
+      world.add(m);
+    }
+    try {
+      this.renderer.setRenderTarget(this.mrtTarget);
+      const a = this.renderer.compileAsync(world, this.camera);
+      this.renderer.setRenderTarget(null);
+      await Promise.all([a, this.renderer.compileAsync(this.postScene, this.postCamera)]);
+    } catch {
+      // Compiling on first draw still works.
+    } finally {
+      this.renderer.setRenderTarget(null);
+    }
   }
 
   private updateInteriorPalette(): void {
@@ -832,25 +873,27 @@ export class MapEngine {
     };
 
     const t = this.layerToggles;
-    const opacities: Record<number, number> = {
-      0: t.water ? 1.0 : 0.0,
-      1: t.water ? 1.0 : 0.0,
-      2: t.water ? smoothStep(0.14, 0.28, zoomFactor) : 0.0,
-      3: t.terrain ? 1.0 : 0.0,
-      4: t.terrain && t.lanesAndDetail ? smoothStep(0.45, 0.65, zoomFactor) : 0.0,
-      5: t.highways ? 1.0 : 0.0,
-      6: t.highways ? smoothStep(0.08, 0.22, zoomFactor) : 0.0,
-      7: t.localRoads ? smoothStep(0.24, 0.42, zoomFactor) : 0.0,
-      8: t.lanesAndDetail ? smoothStep(0.58, 0.80, zoomFactor) : 0.0,
-      9: t.highways ? smoothStep(0.16, 0.34, zoomFactor) : 0.0,
-      10: t.highways ? smoothStep(0.12, 0.28, zoomFactor) : 0.0,
-      11: t.localRoads ? smoothStep(0.20, 0.38, zoomFactor) : 0.0,
-      12: t.localRoads ? smoothStep(0.32, 0.52, zoomFactor) : 0.0,
-      13: t.buildings ? smoothStep(0.12, 0.30, zoomFactor) : 0.0,
-      14: t.hdBuildings ? smoothStep(0.42, 0.62, zoomFactor) : 0.0,
-      15: t.buildings ? smoothStep(0.35, 0.55, zoomFactor) : 0.0,
-      16: t.reflections ? smoothStep(0.28, 0.48, zoomFactor) : 0.0,
-    };
+    const opacities = this.layerOpacity;
+    opacities.length = 0;
+    opacities.push(
+      t.water ? 1.0 : 0.0,
+      t.water ? 1.0 : 0.0,
+      t.water ? smoothStep(0.14, 0.28, zoomFactor) : 0.0,
+      t.terrain ? 1.0 : 0.0,
+      t.terrain && t.lanesAndDetail ? smoothStep(0.45, 0.65, zoomFactor) : 0.0,
+      t.highways ? 1.0 : 0.0,
+      t.highways ? smoothStep(0.08, 0.22, zoomFactor) : 0.0,
+      t.localRoads ? smoothStep(0.24, 0.42, zoomFactor) : 0.0,
+      t.lanesAndDetail ? smoothStep(0.58, 0.80, zoomFactor) : 0.0,
+      t.highways ? smoothStep(0.16, 0.34, zoomFactor) : 0.0,
+      t.highways ? smoothStep(0.12, 0.28, zoomFactor) : 0.0,
+      t.localRoads ? smoothStep(0.20, 0.38, zoomFactor) : 0.0,
+      t.localRoads ? smoothStep(0.32, 0.52, zoomFactor) : 0.0,
+      t.buildings ? smoothStep(0.12, 0.30, zoomFactor) : 0.0,
+      t.hdBuildings ? smoothStep(0.42, 0.62, zoomFactor) : 0.0,
+      t.buildings ? smoothStep(0.35, 0.55, zoomFactor) : 0.0,
+      t.reflections ? smoothStep(0.28, 0.48, zoomFactor) : 0.0,
+    );
 
     const fogStart = Math.max(this.distance * 1.65, 11000);
     const fogEnd = Math.max(this.distance * 4.4, 42000);
@@ -899,6 +942,14 @@ export class MapEngine {
       }
 
       if (candidates.length > 0) {
+        // Sectors in view first, then by distance.
+        this.benchMat.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+        this.benchFrustum.setFromProjectionMatrix(this.benchMat);
+        for (const c of candidates) {
+          this.benchBox.min.fromArray(c.sector.bboxMin);
+          this.benchBox.max.fromArray(c.sector.bboxMax);
+          if (!this.benchFrustum.intersectsBox(this.benchBox)) c.d2 += 1e12;
+        }
         candidates.sort((a, b) => a.d2 - b.d2);
         for (const c of candidates) {
           this.pendingSectors.add(c.sector.file);
@@ -911,6 +962,46 @@ export class MapEngine {
     this.updateInteriorStreaming();
   }
 
+  // Benchmark marks (scripts/bench): a mark is set at the start of the frame after the one that drew
+  // the state it names, i.e. once that frame has been submitted for presentation.
+  private marked = new Set<string>();
+  private benchFrustum = new THREE.Frustum();
+  private benchBox = new THREE.Box3();
+  private benchMat = new THREE.Matrix4();
+  // True when every sector intersecting the current view frustum is loaded.
+  private viewSectorsLoaded(): boolean {
+    this.benchMat.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.benchFrustum.setFromProjectionMatrix(this.benchMat);
+    for (const s of this.manifest.sectors) {
+      if (this.loadedSectors.has(s.file)) continue;
+      this.benchBox.min.fromArray(s.bboxMin);
+      this.benchBox.max.fromArray(s.bboxMax);
+      if (this.benchFrustum.intersectsBox(this.benchBox)) return false;
+    }
+    return true;
+  }
+  private marksDrawn: string[] = [];
+  private marksQueued: string[] = [];
+  private markOnce(name: string): void {
+    if (this.marked.has(name)) return;
+    this.marked.add(name);
+    this.marksQueued.push(name);
+  }
+
+  private addNextSector(): void {
+    const next = this.sectorAdds.shift();
+    if (next) {
+      const { sector, groups } = next;
+      this.addGroupsToScene(groups, `s_${sector.sx}_${sector.sz}`);
+      this.loadedSectors.add(sector.file);
+      this.pendingSectors.delete(sector.file);
+      this.callbacks.onSectorsLoaded?.(this.loadedSectors.size, this.manifest.sectors.length);
+    }
+    if (this.marked.has('atlas:ready') && this.activeFetches === 0 && this.sectorQueue.length === 0 && this.sectorAdds.length === 0) {
+      this.markOnce('atlas:sectors-settled');
+    }
+  }
+
   private pumpSectorQueue(): void {
     while (this.activeFetches < this.maxConcurrentFetches && this.sectorQueue.length > 0) {
       const sector = this.sectorQueue.shift()!;
@@ -918,10 +1009,7 @@ export class MapEngine {
       fetchLmap(`/data/${sector.file}`)
         .then((groups) => {
           if (this.disposed) return;
-          this.addGroupsToScene(groups, `s_${sector.sx}_${sector.sz}`);
-          this.loadedSectors.add(sector.file);
-          this.pendingSectors.delete(sector.file);
-          this.callbacks.onSectorsLoaded?.(this.loadedSectors.size, this.manifest.sectors.length);
+          this.sectorAdds.push({ sector, groups });
         })
         .catch(() => {
           this.pendingSectors.delete(sector.file);
@@ -1029,6 +1117,10 @@ export class MapEngine {
   private animate = (): void => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.animate);
+    if (this.marksDrawn.length) {
+      for (const m of this.marksDrawn) performance.mark(m);
+      this.marksDrawn.length = 0;
+    }
 
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const elapsed = this.clock.elapsedTime;
@@ -1064,7 +1156,7 @@ export class MapEngine {
     this.updateCameraPosition();
 
     // Update water, GPS route, and 800ms waypoint pulse
-    for (const lid of [0, 1, 2]) {
+    for (let lid = 0; lid <= 2; lid++) {
       const m = this.layerMaterials.get(lid);
       if (m) (m.uniforms as LayerShaderUniforms).uTime.value = elapsed;
     }
@@ -1087,6 +1179,7 @@ export class MapEngine {
     const zoomFactor = this.computeZoomFactor(this.distance);
     this.updateLayerLODs(zoomFactor, dt);
     this.updateSectorStreaming();
+    this.addNextSector();
 
     // Pass 1: Render 3D world + interiors into MRT G-Buffer (Color + Meta + Depth)
     this.renderer.setRenderTarget(this.mrtTarget);
@@ -1099,26 +1192,39 @@ export class MapEngine {
     this.renderer.render(this.postScene, this.postCamera);
     this.renderer.clearDepth();
     this.renderer.render(this.overlayScene, this.camera);
+    this.markOnce('atlas:first-frame');
+    if (!this.marked.has('atlas:view-complete') && this.marked.has('atlas:ready') && this.viewSectorsLoaded()) {
+      this.markOnce('atlas:view-complete');
+    }
+    this.marksDrawn.push(...this.marksQueued);
+    this.marksQueued.length = 0;
 
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     this.callbacks.onFrameLabels?.(this.camera, w, h, zoomFactor);
     this.callbacks.onFrameBlips?.(this.camera, w, h, zoomFactor);
-    this.callbacks.onCameraMove?.({
-      targetX: this.target.x,
-      targetZ: this.target.z,
-      distance: this.distance,
-      pitch: this.pitch,
-      bearing: this.bearing,
-      zoomFactor,
-    });
+    const ls = this.lastSnap;
+    if (
+      !ls || ls.targetX !== this.target.x || ls.targetZ !== this.target.z || ls.distance !== this.distance ||
+      ls.pitch !== this.pitch || ls.bearing !== this.bearing
+    ) {
+      this.lastSnap = {
+        targetX: this.target.x,
+        targetZ: this.target.z,
+        distance: this.distance,
+        pitch: this.pitch,
+        bearing: this.bearing,
+        zoomFactor,
+      };
+      this.callbacks.onCameraMove?.(this.lastSnap);
+    }
   };
 
   private applyKeyboardControls(dt: number): void {
     if (this.keysPressed.size === 0) return;
     const panSpeed = this.distance * 0.55 * dt;
-    const forward = new THREE.Vector3(-Math.sin(this.bearing), 0, -Math.cos(this.bearing));
-    const right = new THREE.Vector3(Math.cos(this.bearing), 0, -Math.sin(this.bearing));
+    const forward = this.kbForward.set(-Math.sin(this.bearing), 0, -Math.cos(this.bearing));
+    const right = this.kbRight.set(Math.cos(this.bearing), 0, -Math.sin(this.bearing));
 
     let moved = false;
     if (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp')) {

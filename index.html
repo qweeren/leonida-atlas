@@ -6,11 +6,88 @@
     <title>Leonida Atlas — Interactive 3D Map</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- Web fonts are fallbacks behind the game fonts: load them without blocking first render. -->
     <link
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700;800&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
-      <link rel="stylesheet" href="/fonts/fonts.css" />
+    <link rel="stylesheet" href="/fonts/fonts.css" />
+    <!-- Map data the first view needs, fetched from the start instead of after JS boot and WebGL setup
+         (src/engine/dataCache.ts picks these up). -->
+    <link rel="preload" href="/data/manifest.json" as="fetch" crossorigin="anonymous" />
+    <link rel="preload" href="/data/palettes.json" as="fetch" crossorigin="anonymous" />
+    <link rel="preload" href="/data/labels.json" as="fetch" crossorigin="anonymous" />
+    <link rel="preload" href="/data/map_label_styles.json" as="fetch" crossorigin="anonymous" />
+    <link rel="preload" href="/data/regions.json" as="fetch" crossorigin="anonymous" />
+    <link rel="preload" href="/data/pois.json" as="fetch" crossorigin="anonymous" />
+    <link rel="preload" href="/data/interiors_manifest.json" as="fetch" crossorigin="anonymous" />
+    <link rel="preload" href="/data/roads.bin" as="fetch" crossorigin="anonymous" />
+    <script>
+      // Boot work that does not need the app bundle, started before it arrives:
+      // - a worker fetches the map geometry, so large bodies keep streaming while the main thread is
+      //   busy (a preloaded body is drained on the main thread and stalls behind it);
+      // - the WebGL context is created now: ANGLE's device setup (~300 ms) overlaps the bundle's
+      //   download and compile instead of following it.
+      // src/engine/boot.ts picks both up; without them the app falls back to doing it itself.
+      (function () {
+        var boot = (window.__atlasBoot = { gl: null, canvas: null, fetchBuffer: null });
+        try {
+          var w = new Worker(
+            URL.createObjectURL(
+              new Blob(
+                [
+                  'onmessage=function(e){var u=e.data.u;fetch(e.data.a).then(function(r){if(!r.ok)throw new Error(u+": "+r.status);return r.arrayBuffer()}).then(function(b){postMessage({u:u,b:b},[b])},function(err){postMessage({u:u,err:String(err)})})}',
+                ],
+                { type: 'text/javascript' }
+              )
+            )
+          );
+          var waiting = {};
+          w.onmessage = function (e) {
+            var cb = waiting[e.data.u];
+            delete waiting[e.data.u];
+            if (cb) e.data.err ? cb.rej(new Error(e.data.err)) : cb.res(e.data.b);
+          };
+          var started = {};
+          boot.fetchBuffer = function (u) {
+            // A buffer is transferred to one owner, so each URL is fetched once per request; the two
+            // started below are handed to their first caller.
+            var p = started[u];
+            if (p) {
+              delete started[u];
+              return p;
+            }
+            var id = u + '#' + Math.random();
+            return new Promise(function (res, rej) {
+              waiting[id] = { res: res, rej: rej };
+              w.postMessage({ u: id, a: new URL(u, location.href).href });
+            });
+          };
+          ['/data/overview.lmap', '/data/buildings.lmap'].forEach(function (u) {
+            started[u] = boot.fetchBuffer(u);
+            started[u].catch(function () {});
+          });
+        } catch (e) {}
+        try {
+          var c = document.createElement('canvas');
+          var gl = c.getContext('webgl2', {
+            alpha: false,
+            depth: true,
+            stencil: false,
+            antialias: true,
+            premultipliedAlpha: true,
+            preserveDrawingBuffer: false,
+            powerPreference: 'high-performance',
+          });
+          if (gl) {
+            boot.gl = gl;
+            boot.canvas = c;
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-[#060514] text-white overflow-hidden select-none">
     <div id="root"></div>

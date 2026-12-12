@@ -1,5 +1,6 @@
-import React, { useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from 'react';
+import React, { memo, useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from 'react';
 import * as THREE from 'three';
+import { fetchJson } from '../engine/dataCache';
 import { gameZoomNorm } from '../engine/gameZoom';
 import { hoveredArea } from './AreaOutlineOverlay';
 import type { MapLabel, ThemeName } from '../types/map';
@@ -57,12 +58,30 @@ function getTierPriority(cat: MapLabel['category']): number {
   }
 }
 
-export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>(
+// Per-element style cache: a hidden element is display:none (no layer, no paint) and a style is only
+// written when it changes, so a frame touches only the labels that moved.
+type Cached = HTMLDivElement & { _shown?: boolean; _tf?: string; _op?: string };
+const hide = (el: Cached) => {
+  if (el._shown !== false) {
+    el._shown = false;
+    el.style.display = 'none';
+  }
+};
+const show = (el: Cached, tf: string, op: string) => {
+  if (el._shown !== true) {
+    el._shown = true;
+    el.style.display = '';
+  }
+  if (el._tf !== tf) el.style.transform = el._tf = tf;
+  if (el._op !== op) el.style.opacity = el._op = op;
+};
+
+export const LabelsOverlay = memo(forwardRef<LabelsOverlayHandle, LabelsOverlayProps>(
   ({ labels, visible, theme }, ref) => {
     const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
     const [styles, setStyles] = useState<Record<string, LabelStyle>>({});
     useEffect(() => {
-      fetch('/data/map_label_styles.json').then((r) => r.json()).then(setStyles).catch(() => {});
+      fetchJson<Record<string, LabelStyle>>('/data/map_label_styles.json').then(setStyles).catch(() => {});
     }, []);
 
     // Pre-sort labels by tier priority so higher-tier labels win collision avoidance;
@@ -80,7 +99,7 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
           const placed: { x: number; y: number; w: number; h: number }[] = [];
 
           for (let i = 0; i < sorted.length; i++) {
-            const el = itemRefs.current[i];
+            const el = itemRefs.current[i] as Cached | null;
             if (!el) continue;
             const lb = sorted[i];
 
@@ -94,7 +113,7 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             const alpha = fadeIn * fadeOut;
 
             if (alpha <= 0.03) {
-              el.style.opacity = '0';
+              hide(el);
               continue;
             }
 
@@ -102,7 +121,7 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             tmpVec.project(camera);
 
             if (tmpVec.z < -1 || tmpVec.z > 1) {
-              el.style.opacity = '0';
+              hide(el);
               continue;
             }
 
@@ -116,7 +135,7 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             const outOfMargin = sx < 48 || sx > width - 48 || sy < 36;
 
             if (outOfMargin || inTopLeftHud || inTopRightHud || inBottomHud) {
-              el.style.opacity = '0';
+              hide(el);
               continue;
             }
 
@@ -134,7 +153,7 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             }
 
             if (overlaps) {
-              el.style.opacity = '0';
+              hide(el);
               continue;
             }
 
@@ -142,8 +161,7 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             // The hovered area's label measures 1.08-1.12x its point size in the captures (Downtown,
             // Vice-Dale County); other labels exactly their size.
             const hovered = lb.name === hoveredArea.name && hoveredArea.labelCategories.includes(lb.category);
-            el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)${hovered ? ' scale(1.1)' : ''}`;
-            el.style.opacity = alpha.toFixed(2);
+            show(el, `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)${hovered ? ' scale(1.1)' : ''}`, alpha.toFixed(2));
           }
         },
       }),
@@ -171,7 +189,7 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             }}
             className={`map-label label-${lb.category}`}
             style={{
-              opacity: 0,
+              display: 'none',
               ...gameLabelStyle(styles[lb.category]),
               // The game draws county and state names in capitals (F6 captures) though their text is
               // mixed case and no style field differs; city, district and smaller stay as written.
@@ -184,4 +202,4 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
       </div>
     );
   }
-);
+));;

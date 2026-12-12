@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { fetchBuffer } from './dataCache';
 
 export interface ParsedLayerGroup {
   layerId: number;
@@ -105,10 +106,5 @@ export function parseLmapBuffer(buffer: ArrayBuffer): ParsedLayerGroup[] {
 }
 
 export async function fetchLmap(url: string): Promise<ParsedLayerGroup[]> {
-  const resp = await fetch(url);
-  if (!resp.ok) {
-    throw new Error(`Failed to fetch ${url}: ${resp.status}`);
-  }
-  const buf = await resp.arrayBuffer();
-  return parseLmapBuffer(buf);
+  return parseLmapBuffer(await fetchBuffer(url));
 }

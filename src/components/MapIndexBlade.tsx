@@ -104,7 +104,7 @@ const BlipSpriteIcon: React.FC<{
   );
 };
 
-export const MapIndexBlade: React.FC<MapIndexBladeProps> = ({
+export const MapIndexBlade = React.memo(function MapIndexBlade({
   open,
   onClose,
   activeTab,
@@ -114,7 +114,7 @@ export const MapIndexBlade: React.FC<MapIndexBladeProps> = ({
   selectedId,
   onSelectPoi,
   onSelectLabel,
-}) => {
+}: MapIndexBladeProps) {
   const [query, setQuery] = useState('');
   const [focusedIndex, setFocusedIndex] = useState(0);
 
@@ -436,4 +436,4 @@ export const MapIndexBlade: React.FC<MapIndexBladeProps> = ({
       </div>
     </aside>
   );
-};
+});

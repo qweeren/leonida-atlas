@@ -1,4 +1,4 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, memo, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { gameZoomNorm } from '../engine/gameZoom';
 import { GameTooltipCard } from './GameTooltipCard';
@@ -18,13 +18,29 @@ interface BlipsOverlayProps {
   visible: boolean;
   activeTab: string;
   selectedPoiId: string | null;
-  cursorWorldPos?: [number, number, number] | null;
   onSelectPoi: (poi: MapPoi) => void;
   onSetDestination: (poi: MapPoi) => void;
   onHoveredPoiChange?: (poi: MapPoi | null) => void;
 }
 
 const tmpVec = new THREE.Vector3();
+
+// Per-element style cache: a hidden blip is display:none (no layer, no paint, no hit-test) and a
+// style is only written when it changes.
+type Cached = HTMLDivElement & { _shown?: boolean; _tf?: string; _z?: string };
+const hideBlip = (el: Cached) => {
+  if (el._shown !== false) {
+    el._shown = false;
+    el.style.display = 'none';
+  }
+};
+const showBlip = (el: Cached, tf: string) => {
+  if (el._shown !== true) {
+    el._shown = true;
+    el.style.display = '';
+  }
+  if (el._tf !== tf) el.style.transform = el._tf = tf;
+};
 const SNAP_RADIUS_PX = 28;
 const DEFAULT_PIP: [number, number] = [0.1, 0.4];
 
@@ -135,7 +151,46 @@ const PoiMarker: React.FC<{ poi: MapPoi; px: number }> = ({ poi, px }) => {
   );
 };
 
-export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
+// The markers re-render only when the POI list or the click handler changes, not when the hover card
+// moves.
+const BlipList = memo(function BlipList({
+  pois,
+  itemRefs,
+  onSelectPoi,
+}: {
+  pois: MapPoi[];
+  itemRefs: React.MutableRefObject<(HTMLDivElement | null)[]>;
+  onSelectPoi: (poi: MapPoi) => void;
+}) {
+  return (
+    <>
+        {pois.map((poi, idx) => (
+          <div
+            key={poi.id}
+            ref={(el) => {
+              itemRefs.current[idx] = el;
+            }}
+            className="gta-blip"
+            style={{ display: 'none' }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectPoi(poi);
+            }}
+          >
+            <div
+              className="gta-blip-inner"
+              style={{ width: blipPx(poi), height: blipPx(poi), marginLeft: -blipPx(poi) / 2, marginTop: -blipPx(poi) / 2 }}
+            >
+              <PoiMarker poi={poi} px={blipPx(poi)} />
+            </div>
+          </div>
+        ))}
+
+    </>
+  );
+});
+
+export const BlipsOverlay = memo(forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
   (
     {
       pois,
@@ -214,7 +269,7 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
           const zoomNorm = gameZoomNorm(zoomFactor);
 
           for (let i = 0; i < filteredPois.length; i++) {
-            const el = itemRefs.current[i];
+            const el = itemRefs.current[i] as Cached | null;
             if (!el) continue;
 
             const poi = filteredPois[i];
@@ -223,8 +278,7 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
             const mode = isSelected || zoomNorm >= dotBelow ? 'icon' : zoomNorm >= hideBelow ? 'dot' : 'hidden';
 
             if (mode === 'hidden') {
-              el.style.opacity = '0';
-              el.style.pointerEvents = 'none';
+              hideBlip(el);
               continue;
             }
             if (el.dataset.mode !== mode) el.dataset.mode = mode;
@@ -233,8 +287,7 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
             tmpVec.project(camera);
 
             if (tmpVec.z < -1 || tmpVec.z > 1) {
-              el.style.opacity = '0';
-              el.style.pointerEvents = 'none';
+              hideBlip(el);
               continue;
             }
 
@@ -243,14 +296,11 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
 
             // Keep clear of top header bar (56px) and edges
             if (sx < 16 || sx > width - 16 || sy < 64 || sy > height - 16) {
-              el.style.opacity = '0';
-              el.style.pointerEvents = 'none';
+              hideBlip(el);
               continue;
             }
 
-            el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
-            el.style.opacity = '1';
-            el.style.pointerEvents = 'auto';
+            showBlip(el, `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`);
 
             const dx = sx - cx;
             const dy = sy - cy;
@@ -265,9 +315,10 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
 
           // Hovered / selected blip draws above the others.
           for (let i = 0; i < filteredPois.length; i++) {
-            const el = itemRefs.current[i];
-            if (!el) continue;
-            el.style.zIndex = i === bestIdx || selectedPoiId === filteredPois[i].id ? '28' : '16';
+            const el = itemRefs.current[i] as Cached | null;
+            if (!el || !el._shown) continue;
+            const z = i === bestIdx || selectedPoiId === filteredPois[i].id ? '28' : '16';
+            if (el._z !== z) el.style.zIndex = el._z = z;
           }
 
           {
@@ -309,32 +360,12 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
           zIndex: 16,
         }}
       >
-        {filteredPois.map((poi, idx) => (
-          <div
-            key={poi.id}
-            ref={(el) => {
-              itemRefs.current[idx] = el;
-            }}
-            className="gta-blip"
-            style={{ opacity: 0 }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onSelectPoi(poi);
-            }}
-          >
-            <div
-              className="gta-blip-inner"
-              style={{ width: blipPx(poi), height: blipPx(poi), marginLeft: -blipPx(poi) / 2, marginTop: -blipPx(poi) / 2 }}
-            >
-              <PoiMarker poi={poi} px={blipPx(poi)} />
-            </div>
-          </div>
-        ))}
+        <BlipList pois={filteredPois} itemRefs={itemRefs} onSelectPoi={onSelectPoi} />
 
         {snappedState && <GameTooltipCard poi={snappedState.poi} />}
       </div>
     );
   }
-);
+));;
 
 BlipsOverlay.displayName = 'BlipsOverlay';

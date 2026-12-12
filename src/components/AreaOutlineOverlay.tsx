@@ -1,6 +1,7 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import React, { forwardRef, memo, useEffect, useImperativeHandle, useRef } from 'react';
 import * as THREE from 'three';
 import { gameZoomNorm } from '../engine/gameZoom';
+import { fetchJson } from '../engine/dataCache';
 
 // The pause map's hovered-area outline, as the game draws it into its 3840x2160 map target
 // (F6 captures, work/vodka/capture-ui): a 3 px solid white core with a 7 px glow on each side
@@ -55,14 +56,15 @@ export interface AreaOutlineOverlayHandle {
 
 const v = new THREE.Vector3();
 
-export const AreaOutlineOverlay = forwardRef<AreaOutlineOverlayHandle, { visible: boolean }>(({ visible }, ref) => {
+export const AreaOutlineOverlay = memo(forwardRef<AreaOutlineOverlayHandle, { visible: boolean }>(({ visible }, ref) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const levels = useRef<Record<string, Area[]>>({ counties: [], cities: [], neighborhoods: [] });
   const hover = useRef<[number, number, number] | null>(null);
+  const drawn = useRef(false);
+  const found = useRef<{ h: unknown; level: string | null; src: unknown; area: Area | undefined }>({ h: null, level: null, src: null, area: undefined });
 
   useEffect(() => {
-    fetch('/data/regions.json')
-      .then((r) => r.json())
+    fetchJson<any>('/data/regions.json')
       .then((d) => {
         const mk = (list: { name: string; rings: unknown; bbox: [number, number, number, number] }[] = []) =>
           list.map((p) => ({ name: p.name, rings: norm(p.rings), bbox: p.bbox }));
@@ -89,18 +91,28 @@ export const AreaOutlineOverlay = forwardRef<AreaOutlineOverlayHandle, { visible
       }
       const ctx = cv.getContext('2d');
       if (!ctx) return;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, cv.width, cv.height);
+      // Clear only when something was drawn, and redo the point-in-polygon search only when the
+      // hovered point or zoom band changed.
+      if (drawn.current) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, cv.width, cv.height);
+        drawn.current = false;
+      }
       const level = levelAt(gameZoomNorm(zoomFactor));
       const h = hover.current;
       hoveredArea.name = null;
       if (!level || !h) return;
-      const area = levels.current[level].find((a) => inside(h[0], h[2], a));
+      const q = found.current;
+      if (q.h !== h || q.level !== level || q.src !== levels.current) {
+        found.current = { h, level, src: levels.current, area: levels.current[level].find((a) => inside(h[0], h[2], a)) };
+      }
+      const area = found.current.area;
       if (!area) return;
       hoveredArea.name = area.name;
       hoveredArea.labelCategories = LABEL_CATEGORIES[level];
       if (!visible) return;
 
+      drawn.current = true;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.beginPath();
       for (const ring of area.rings) {
@@ -140,5 +152,5 @@ export const AreaOutlineOverlay = forwardRef<AreaOutlineOverlayHandle, { visible
       style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
     />
   );
-});
+}));
 AreaOutlineOverlay.displayName = 'AreaOutlineOverlay';
