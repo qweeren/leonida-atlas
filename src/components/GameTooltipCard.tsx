@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MapPoi } from '../types/map';
 import { background, loadStyles, text, type Styles } from './uiStyle';
 
@@ -28,24 +28,45 @@ function useUnit() {
   return u;
 }
 
+// Last known mouse position, shared so a newly mounted card starts at the cursor.
+const mouse = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+window.addEventListener('pointermove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; }, { passive: true });
+
 export const GameTooltipCard: React.FC<{ poi: MapPoi }> = ({ poi }) => {
   const [styles, setStyles] = useState<Styles | null>(null);
   const u = useUnit();
+  const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     loadStyles().then(setStyles);
   }, []);
+
+  // PAN_Center (2160 wide, centred in the 2409 viewbox) splits 1.3 : 1 (GRD_CenterSplit); the card
+  // sits left-aligned in the second column, vertically centred. On console the cursor is fixed at
+  // the screen centre, so that is an offset from the cursor; here it follows the mouse (a deliberate
+  // departure from 1:1). It flips to the cursor's left and stays on screen near the edges.
+  const offset = ((2160 * 1.3) / 2.3 - 2160 / 2) * u;
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const place = () => {
+      const w = el.offsetWidth, h = el.offsetHeight;
+      let x = mouse.x + offset;
+      if (x + w > window.innerWidth) x = mouse.x - offset - w;
+      const y = Math.min(Math.max(mouse.y - h / 2, 0), Math.max(0, window.innerHeight - h));
+      el.style.transform = `translate(${Math.max(0, x)}px, ${y}px)`;
+    };
+    place();
+    window.addEventListener('pointermove', place, { passive: true });
+    return () => window.removeEventListener('pointermove', place);
+  });
   if (!styles) return null;
 
   const bg = styles.TOOLTIP_CARD_HORIZONTAL_GRADIENT;
   const width = styles.TOOLTIP_CARD_LAYOUT_PARAMS.layout?.width ?? 1072;
-  // PAN_Center (2160 wide, centred in the 2409 viewbox) splits 1.3 : 1 (GRD_CenterSplit); the card
-  // sits left-aligned in the second column and vertically centred.
-  const left = window.innerWidth / 2 + (2160 * 1.3) / 2.3 * u - (2160 / 2) * u;
   const frame: React.CSSProperties = {
     position: 'fixed',
-    left,
-    top: window.innerHeight / 2,
-    transform: 'translateY(-50%)',
+    left: 0,
+    top: 0,
     width: width * u,
     pointerEvents: 'none',
     zIndex: 42,
@@ -55,7 +76,7 @@ export const GameTooltipCard: React.FC<{ poi: MapPoi }> = ({ poi }) => {
   if (!poi.description) {
     // PRE_TooltipLabel: 1072 wide, TXT_Label (MENU_TEXT_NEUTRAL_ENABLED) with 40 margins, max 960.
     return (
-      <div style={frame}>
+      <div ref={ref} style={frame}>
         <div style={{ ...text(styles.MENU_TEXT_NEUTRAL_ENABLED, u), margin: 40 * u, maxWidth: 960 * u }}>
           {poi.name}
         </div>
@@ -65,7 +86,7 @@ export const GameTooltipCard: React.FC<{ poi: MapPoi }> = ({ poi }) => {
 
   // PRE_ToolTipCard: columns 40 | * | 40; SP_Tips (row 3) margins 20 top / bottom.
   return (
-    <div style={frame}>
+    <div ref={ref} style={frame}>
       <div style={{ padding: `${20 * u}px ${40 * u}px` }}>
         {/* GRD_Tip_Header (bottom 8) > TXT_Header: MENU_SUBHEADER, bottom -12 */}
         <div style={{ marginBottom: 8 * u }}>
