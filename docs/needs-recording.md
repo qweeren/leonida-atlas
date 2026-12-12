@@ -81,3 +81,19 @@ rotate-by-(code size + index) and XOR/add with the second table were tried and f
 code is decrypted, and capstone can disassemble it. There are no VM strings, and 268 large
 switches were found. Next step: find the interpreter in the exe and recover the opcode and native
 decoding from it.
+
+VM search in the exe (2026-12-12; helpers in work/re/, run with Python, capstone + pefile):
+- Ruled out:
+  - A 256-byte opcode permutation table. The .rdata ones are crypto S-boxes, and none decodes
+    the code to bytecode-like output.
+  - The 0x144e80070 byte switch (96 cases). It is a vector math graph interpreter.
+  - The 256-entry pointer tables. They are C++ vtables.
+  - The header constants 0xeadbce67 and 0x5936cab2. They are not in the exe.
+  - Indirect jumps through 292- and 139-entry tables (0x14321c920, 0x141672a70). They are
+    `table[idx](arg)` thunks.
+  - 63 functions touch header offsets +0xa8/+0xb0/+0xb8/+0xe8, too many to pick from.
+- Byte stats of the code: tokens are byte-aligned and multi-byte (`94 a7 b6` x8437,
+  `a7 b6` x14788). Short functions read `37 ab xx … 8d e6`, which looks like ENTER … LEAVE.
+  There are 3947 `37 ab` starts.
+- Still open: find the interpreter, e.g. from the script thread's update path or the native
+  invoker. A runtime trace would settle it but needs a running game.
