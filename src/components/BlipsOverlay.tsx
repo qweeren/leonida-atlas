@@ -423,6 +423,12 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
               </div>
             </div>
 
+            {snappedState.poi.description && (
+              <div style={{ fontSize: 12, lineHeight: 1.4, color: '#e2e8f0', marginBottom: 9 }}>
+                {snappedState.poi.description}
+              </div>
+            )}
+
             <div
               style={{
                 display: 'flex',

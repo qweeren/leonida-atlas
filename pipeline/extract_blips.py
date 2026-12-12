@@ -280,6 +280,94 @@ def load_interior_names(cfg: dict) -> list[tuple[str, str, list[float]]]:
     return rows
 
 
+# --- Descriptions -----------------------------------------------------------------------
+# The game's description label is the name label + "_DESC" (e.g. X -> X_DESC). Labels are
+# only stored as joaat hashes, so pair them by running joaat backwards: strip "_DESC" from a
+# hash's pre-finalisation state and look for a hash whose state is the same.
+_M = 0xFFFFFFFF
+
+
+def _unxorshr(h: int, k: int) -> int:
+    r = h
+    for _ in range(32 // k + 1):
+        r = h ^ (r >> k)
+    return r & _M
+
+
+_INV9, _INV15, _INV10 = pow(9, -1, 1 << 32), pow(1 + (1 << 15), -1, 1 << 32), pow(1025, -1, 1 << 32)
+
+
+def _joaat_unfinal(h: int) -> int:
+    h = (h * _INV15) & _M
+    h = _unxorshr(h, 11)
+    return (h * _INV9) & _M
+
+
+def _joaat_peel(state: int, suffix: str) -> int:
+    for b in reversed(suffix.lower().encode()):
+        state = _unxorshr(state, 6)
+        state = (state * _INV10) & _M
+        state = (state - b) & _M
+    return state
+
+
+def description_pairs(text: dict[int, str]) -> dict[int, int]:
+    """name hash -> description hash, for every X / X_DESC pair in the text table."""
+    by_state = {_joaat_unfinal(h): h for h in text}
+    pairs: dict[int, int] = {}
+    for h in text:
+        name = by_state.get(_joaat_peel(_joaat_unfinal(h), "_DESC"))
+        if name is not None and name != h:
+            pairs[name] = h
+    return pairs
+
+
+def attach_descriptions(pois: list[dict], text: dict[int, str]) -> int:
+    """Give POIs the game's description. Order: the POI's own label, then a branch name
+    "Name - Area" whose area label (labels.json) is nearest, then an exact name match when
+    every match agrees. Branch matches also take the branch's full name, as the game's card."""
+    pairs = description_pairs(text)
+    by_name: dict[str, list[int]] = {}
+    for h in pairs:
+        by_name.setdefault(text[h], []).append(h)
+    labels_path = ROOT / "public" / "data" / "labels.json"
+    areas: dict[str, list[tuple[float, float]]] = {}
+    if labels_path.exists():
+        raw = json.loads(labels_path.read_text(encoding="utf-8"))
+        for lab in raw.get("labels", raw) if isinstance(raw, dict) else raw:
+            areas.setdefault(lab["name"].lower(), []).append((lab["ragePos"][0], lab["ragePos"][1]))
+
+    def area_dist(area: str, x: float, y: float) -> float:
+        pts = areas.get(area.lower())
+        return min(((px - x) ** 2 + (py - y) ** 2) ** 0.5 for px, py in pts) if pts else 1e12
+
+    done = 0
+    for p in pois:
+        desc = ""
+        label = p.pop("label", None)
+        if label and joaat(label) in pairs:
+            desc = text[pairs[joaat(label)]]
+        if not desc:
+            prefix = p["name"] + " - "
+            branches = [(n, hs) for n, hs in by_name.items() if n.startswith(prefix)]
+            if branches:
+                x, y = p["ragePos"][0], p["ragePos"][1]
+                best, hs = min(branches, key=lambda b: area_dist(b[0][len(prefix):], x, y))
+                if area_dist(best[len(prefix):], x, y) < 1500:
+                    descs = {text[pairs[h]] for h in hs}
+                    if len(descs) == 1:
+                        desc = descs.pop()
+                        p["name"] = best
+        if not desc and p["name"] in by_name:
+            descs = {text[pairs[h]] for h in by_name[p["name"]]}
+            if len(descs) == 1:
+                desc = descs.pop()
+        if desc:
+            p["description"] = desc
+            done += 1
+    return done
+
+
 def classify_poi_label(label: str, colors: dict[str, str]) -> tuple[str, str, str, str]:
     """Return (category, tab, sprite, color) for a map_locations_poi label."""
     u = label.upper()
@@ -477,6 +565,7 @@ def main() -> None:
                    and abs(p["ragePos"][0] - rage[0]) < 60 and abs(p["ragePos"][1] - rage[1]) < 60)
                    or sprite != "blip_store_mod_vehicle"]
         pois.append(make_poi(f"int_{key.lower()}_{added}", name, m.group(1).lower(), tab, sprite + ".png", colors["COLOR_WHITE"], rage))
+        pois[-1]["label"] = label
         added += 1
 
     # Legend names and sprite files for every POI.
@@ -503,6 +592,8 @@ def main() -> None:
     for extra in ("blip_store_pip", "blip_location_bg"):
         shutil.copy2(raw_dir / f"{extra}.png", out_blips / f"{extra}.png")
     print(f"[blips] Added {added} named interiors; {sum(1 for p in pois if p['legend'])} POIs have a game legend.")
+
+    print(f"[blips] {attach_descriptions(pois, gxt)} POIs have a game description.")
 
     # One entry per id (map_locations_poi lists some places twice).
     unique: dict[str, dict] = {}
