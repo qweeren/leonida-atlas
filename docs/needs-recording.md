@@ -48,7 +48,8 @@ What each element in the captures comes from, and what's built:
 | Card title | full store name, e.g. `Richardson Jewelry & Diamonds` (6a9ef610, paired with the description) | Fixed: the link lives in compiled script code, not data. Scripts are the 745 resources of `pack/story000/story000_script.rpf` that only its table of contents lists (`sixng toc-extract`); each has a table of the text labels it uses. A named interior now takes the one full name that extends its name, has a description, and is used by the map menu script (the one using event channel `MAP_MENU`). 15 stores renamed, 15 more descriptions. Rejected by the script check: Shrimp and Save Shifter (a van), Ajax Gym / Lawton Theater. To check: Emilio's Auto Center (a gas station blip) becomes its `Food Store`, the only one of its names the map script uses. |
 | Distance tag (1.39 mi) | not `map_scripted_cursor_tag` (that is the single-line name label) | Still open (3). |
 
-- Text markup `~b~` (62 POI descriptions, e.g. Pawn City "~b~cards~b~"): rendered as a toggle into the
-  style font's bold pair from the font map (`gta_art_deco_regular` → `gta_art_deco_bold`). The tag
-  handler is hashed in the exe, so bold vs. colour is inferred from the paired on/off use and the
-  font map's bold column. Needs a capture of a card with a `~b~` word to confirm.
+- Text markup `~b~` (62 POI descriptions, e.g. Pawn City "~b~cards~b~"): a toggle into the style
+  font's bold pair from the font map (`gta_art_deco_regular` -> `gta_art_deco_bold`), same colour.
+  Confirmed by F6 runs 4296-4298 (Pay 'n' Spray card: "lower **recognition**", both #e6e6e6).
+  The same card draws `~BLIP_STYLE_*~` tags as inline blip icons; no POI description we show
+  uses one yet, so that isn't built.
