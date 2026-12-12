@@ -5,6 +5,7 @@ import { LabelsOverlay, type LabelsOverlayHandle } from './components/LabelsOver
 import { AreaOutlineOverlay, type AreaOutlineOverlayHandle } from './components/AreaOutlineOverlay';
 import { BlipsOverlay, type BlipsOverlayHandle } from './components/BlipsOverlay';
 import { MapIndexBlade } from './components/MapIndexBlade';
+import { FilterRail } from './components/FilterRail';
 import type {
   CameraSnapshot,
   HoverInfo,
@@ -320,6 +321,9 @@ export default function App() {
         onSetDestination={handleSetPoiDestination}
         onHoveredPoiChange={setHoveredPoi}
       />
+
+      {/* Map index filter rail (game UI data), shown while the index is closed */}
+      {!mapIndexOpen && <FilterRail activeTab={activeTab} onSelect={setActiveTab} />}
 
       {/* Collapsible Left Map Index Blade */}
       <MapIndexBlade

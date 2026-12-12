@@ -247,7 +247,8 @@ export const HUD: React.FC<HUDProps> = ({
           style={{
             position: 'fixed',
             top: BELOW_HEADER,
-            left: 16,
+            // Right of the filter rail (FilterRail: x 38..186 of its 2112 x 2160 viewbox).
+            left: 'calc(min(100vw / 2112, 100vh / 2160) * 186 + 16px)',
             zIndex: 24,
             display: 'flex',
             flexDirection: 'column',

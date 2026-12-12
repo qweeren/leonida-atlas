@@ -125,7 +125,15 @@ APP_STYLES = [
     # Pause menu header (SCRN_Main > SFZ_Tabs): background, tab text, active-tab underline.
     "HEADER_TAB_GROUP_BACKGROUND_GRADIENT", "HEADER_TAB_ACTIVE", "HEADER_TAB_INACTIVE",
     "DIVIDER_THEME_GRADIENT_CENTRAL",
+    # Map index filter rail (SP_Filter_Toolbar > filter_toolbar_item): RECT_Filter_Background.
+    "BLADE_PANEL_BACKGROUND_GRADIENT",
 ]
+
+# Style conversions (uiBehaviorStyledState SourceID "<registry>+<name>"): PSO data.rpf@1c330000,
+# table 6c14946800000100, Key = joaat(SourceID), Item 90130782 holds one style hash per state:
+# eae4e11a (the item's default state), d54a5b42 (selected: the filter rail's selected tab in the
+# F6 captures) and c97b06e0 (a third state, not seen in the captures). Written as "<SourceID>/<state>".
+APP_CONVERSIONS = ["map+filter_toolbar_highlight", "map+filter_toolbar_icon_highlight"]
 
 
 # Text keys of the pause menu header tabs (SFZ_Tabs > STACK_TabGroups > TXT_Tab), in order.
@@ -214,6 +222,12 @@ def main() -> None:
     (UI_DIR / "index.json").write_text(json.dumps(index, indent=1), encoding="utf-8")
     print(f"[ui] Wrote {len(index)} UI files to {xml_dir} ({bad} skipped).")
     styles = resolve_styles(APP_STYLES)
+    conv = json.loads((ROOT / "work" / "meta" / "pso" / "data" / "1c330000.json").read_text(encoding="utf-8"))
+    by_key = {e["Key"]: e["Item"] for e in conv["objects"]["6c14946800000100"]}
+    for src in APP_CONVERSIONS:
+        item = by_key[joaat(src)]
+        hashes = {f"{src}/{k}": v for k, v in item.items() if k in ("eae4e11a", "d54a5b42", "c97b06e0") and v}
+        styles.update(resolve_styles(list(hashes), hashes))
     dest = ROOT / "public" / "data" / "ui_styles.json"
     # Map label text styles: minimap config (data.rpf@1c2fb000) table b798585d maps each label
     # category (caa125cf 6c2ae706) to two UI styles, 78807d00 (the bright one) and 250eb718
