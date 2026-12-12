@@ -97,3 +97,12 @@ VM search in the exe (2026-12-12; helpers in work/re/, run with Python, capstone
   There are 3947 `37 ab` starts.
 - Still open: find the interpreter, e.g. from the script thread's update path or the native
   invoker. A runtime trace would settle it but needs a running game.
+- Round 2 (static): the native table at +0xa8 is exactly count*8 bytes and ends where the +0xb0
+  table starts. +0xb0 is a different table, not a key: XOR/sub against it decodes nothing. No
+  per-script constant XOR or offset key relates two scripts' native ids.
+  - The exe's static-initializer list is at 0x14678f688 (1114 entries). Its largest initializers
+    (0x145e15980, 0x142ab3d70, 0x145c287e0) build objects and vtables; none registers natives.
+  - 3336 functions start like RAGE native handlers (read args from [rcx+0x10]). Code almost never
+    takes their address. Their pointers in .rdata are 96-byte vtables, not a native table.
+  - So the native registry and the interpreter are not reachable through code xrefs, and the
+    handlers are probably registered through obfuscated or encrypted data.
