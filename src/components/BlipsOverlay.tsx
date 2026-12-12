@@ -166,7 +166,7 @@ const BlipList = memo(function BlipList({
     <>
         {pois.map((poi, idx) => (
           <div
-            key={poi.id}
+            key={`${poi.id}_${idx}`}
             ref={(el) => {
               itemRefs.current[idx] = el;
             }}

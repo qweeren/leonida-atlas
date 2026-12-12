@@ -357,6 +357,7 @@ export const HUD: React.FC<HUDProps> = ({
             right: 16,
             top: '50%',
             transform: 'translateY(-50%)',
+            maxHeight: 'calc(100vh - 260px)',
             zIndex: 28,
             padding: '8px 6px',
             display: 'flex',
@@ -367,34 +368,47 @@ export const HUD: React.FC<HUDProps> = ({
         >
           <span
             className="font-mono"
-            style={{ fontSize: 9, color: '#94a3b8', letterSpacing: '0.1em', marginBottom: 2 }}
+            style={{ fontSize: 9, color: '#94a3b8', letterSpacing: '0.1em', marginBottom: 2, flexShrink: 0 }}
           >
             FLOOR
           </span>
-          {sortedFloors.map((f) => {
-            const active = f === activeFloor;
-            return (
-              <button
-                key={f}
-                onClick={() => onSelectFloor(f)}
-                className="font-mono"
-                style={{
-                  width: 36,
-                  height: 28,
-                  borderRadius: 7,
-                  border: active ? '1px solid #fd8ab4' : '1px solid rgba(249,249,249,0.12)',
-                  background: active ? 'rgba(253, 138, 180, 0.25)' : 'rgba(16, 16, 24, 0.55)',
-                  color: active ? '#fd8ab4' : '#e6e6e6',
-                  fontSize: 11,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                {`F${f}`}
-              </button>
-            );
-          })}
-          <span className="font-mono" style={{ fontSize: 9, color: '#64748b', marginTop: 2 }}>
+          <div
+            style={{
+              maxHeight: 220,
+              overflowY: 'auto',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 4,
+              paddingRight: 2,
+            }}
+          >
+            {sortedFloors.map((f) => {
+              const active = f === activeFloor;
+              return (
+                <button
+                  key={f}
+                  onClick={() => onSelectFloor(f)}
+                  className="font-mono"
+                  style={{
+                    width: 36,
+                    height: 28,
+                    flexShrink: 0,
+                    borderRadius: 7,
+                    border: active ? '1px solid #fd8ab4' : '1px solid rgba(249,249,249,0.12)',
+                    background: active ? 'rgba(253, 138, 180, 0.25)' : 'rgba(16, 16, 24, 0.55)',
+                    color: active ? '#fd8ab4' : '#e6e6e6',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {`F${f}`}
+                </button>
+              );
+            })}
+          </div>
+          <span className="font-mono" style={{ fontSize: 9, color: '#64748b', marginTop: 2, flexShrink: 0 }}>
             [ / ]
           </span>
         </div>

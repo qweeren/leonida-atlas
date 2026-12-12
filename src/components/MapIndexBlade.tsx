@@ -135,17 +135,17 @@ export const MapIndexBlade = React.memo(function MapIndexBlade({
       );
     });
 
-    for (const poi of filteredPois) {
+    filteredPois.forEach((poi, idx) => {
       list.push({
         kind: 'poi',
-        key: `poi:${poi.id}`,
+        key: `poi:${poi.id}:${idx}`,
         name: poi.name,
         sub: poi.legend || poi.category,
         sprite: poi.sprite,
         color: poi.color || '#fd8ab4',
         poi,
       });
-    }
+    });
 
     // Include regions & labels on 'all', 'exploration', or whenever searching
     if (activeTab === 'all' || activeTab === 'exploration' || q.length > 0) {

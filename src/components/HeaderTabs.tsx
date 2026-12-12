@@ -81,7 +81,7 @@ export const HeaderTabs: React.FC = () => {
             const st = i === SELECTED ? styles.HEADER_TAB_ACTIVE : styles.HEADER_TAB_INACTIVE;
             return (
               <div key={key} style={{ position: 'relative' }}>
-                <div style={{ ...text(st, u), textTransform: 'uppercase' }}>{strings[key]}</div>
+                <div style={{ ...text(st, u), textTransform: 'uppercase', whiteSpace: 'nowrap' }}>{strings[key]}</div>
                 {i === SELECTED && (
                   <div
                     style={{
