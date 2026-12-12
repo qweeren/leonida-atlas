@@ -1,6 +1,7 @@
 // Compares app and null-reference load results from bench.mjs --out files.
 // Usage: node scripts/bench/compare.mjs app.json null.json [label]
-// For each mark: mean, sd, min, and the app - null difference of means with a bootstrap 95% CI
+// For each mark (GPU done: a fence after the view-complete frame has signaled, so the GPU has
+// executed that frame and everything before it, draw-time shader compiles and uploads included): mean, sd, min, and the app - null difference of means with a bootstrap 95% CI
 // (10 000 resamples). The null page does a strict subset of the work the app must do, so its
 // times are a lower bound; the CI says how far above that bound the app sits.
 import { readFileSync } from 'node:fs';
@@ -30,7 +31,7 @@ function diffCI(a, b, n = 10000) {
 const f = (x) => x.toFixed(0).padStart(5);
 console.log(`\n${label}  app n=${app.length}  null n=${nul.length}   (ms from navigation start)`);
 console.log('mark            app mean   sd  min | null mean   sd  min | app-null  95% CI');
-for (const [k, name] of [['firstFrame', 'first frame'], ['ready', 'ready'], ['viewComplete', 'view complete']]) {
+for (const [k, name] of [['firstFrame', 'first frame'], ['ready', 'ready'], ['viewComplete', 'view complete'], ['gpuComplete', 'GPU done']]) {
   const a = app.map((r) => r[k]).filter((x) => x != null);
   const b = nul.map((r) => r[k]).filter((x) => x != null);
   const [lo, hi] = diffCI(a, b);

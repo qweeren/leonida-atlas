@@ -137,6 +137,20 @@
           });
           groups.length = 0; // drawn once; later marks only draw what arrived since
         }
+        // Same as MapEngine.markGpuDone: marks once the GPU has executed everything issued so far.
+        function gpuDoneMark(gl) {
+          var f = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+          gl.flush();
+          var ch = new MessageChannel();
+          ch.port1.onmessage = function () {
+            if (gl.getSyncParameter(f, gl.SYNC_STATUS) === gl.SIGNALED) {
+              performance.mark('atlas:gpu-complete');
+              gl.deleteSync(f);
+              ch.port1.close();
+            } else ch.port2.postMessage(0);
+          };
+          ch.port2.postMessage(0);
+        }
         function want(name) {
           if (marked[name]) return;
           marked[name] = true;
@@ -159,6 +173,7 @@
           }
           if (pending.length !== before) {
             draw();
+            if (pending.indexOf('atlas:view-complete') >= 0) gpuDoneMark(gl);
             var names = pending.splice(0);
             requestAnimationFrame(function () { names.forEach(function (n) { performance.mark(n); }); });
           }

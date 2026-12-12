@@ -113,10 +113,11 @@ const PAGE_PROBE = `(async () => {
   const ready = await waitMark('atlas:ready', 120000);
   const settled = await waitMark('atlas:sectors-settled', 120000);
   const viewComplete = await waitMark('atlas:view-complete', 120000);
+  const gpuComplete = await waitMark('atlas:gpu-complete', 10000);
   const res = performance.getEntriesByType('resource').filter(r => r.name.includes('/data/'));
   const bytes = res.reduce((s, r) => s + (r.encodedBodySize || r.transferSize || 0), 0);
   const allMarks = (window.__glSlow || []).concat(performance.getEntriesByType('mark').map(m => m.name + '@' + Math.round(m.startTime)));
-  return { allMarks, firstFrame, ready, viewComplete, settled, dataRequests: res.length, dataBytes: bytes,
+  return { allMarks, firstFrame, ready, viewComplete, gpuComplete, settled, dataRequests: res.length, dataBytes: bytes,
            longTasks: (window.__longTasks || []).filter(t => t.startTime < (settled || 1e9)).map(t => Math.round(t.duration)) };
 })()`;
 
@@ -340,7 +341,7 @@ async function runOnce(i) {
     const loadEvents = [];
     if (TRACE_LOAD) {
       c.on((m) => { if (m.method === 'Tracing.dataCollected') loadEvents.push(...m.params.value); });
-      await c.send('Tracing.start', { traceConfig: { includedCategories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink', 'v8', 'gpu', 'toplevel', 'netlog', 'loading'] }, transferMode: 'ReportEvents' });
+      await c.send('Tracing.start', { traceConfig: { includedCategories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink', 'v8', 'gpu', 'toplevel', 'netlog', 'loading', 'viz', 'cc', 'benchmark', 'blink.user_timing', 'gpu.angle', 'disabled-by-default-gpu.angle', 'disabled-by-default-gpu.decoder'] }, transferMode: 'ReportEvents' });
     }
     // A visitor's browser is already open: let the fresh browser finish its own startup work
     // (window raster, GPU process warm-up) so it doesn't queue ahead of the page on the GPU.
@@ -358,6 +359,7 @@ async function runOnce(i) {
       const done = new Promise((r) => c.on((m) => m.method === 'Tracing.tracingComplete' && r()));
       await c.send('Tracing.end');
       await done;
+      if (process.env.TRACE_DUMP) writeFileSync(process.env.TRACE_DUMP, JSON.stringify(loadEvents));
       load.trace = summarizeTrace(loadEvents);
       load.timeline = timelineTrace(loadEvents);
       load.resources = await evaluate(c, `performance.getEntriesByType('resource').map(r => [r.name.split('/').slice(-1)[0], Math.round(r.startTime), Math.round(r.responseStart), Math.round(r.responseEnd), r.encodedBodySize])`);
@@ -398,7 +400,7 @@ for (let i = 0; i < RUNS; i++) {
   const r = await runOnce(WARM ? i + 1 : i);
   results.push(r);
   if (has('--marks')) console.error(r.load.allMarks.join('  '));
-  console.error(`run ${i + 1}/${RUNS}: firstFrame=${r.load.firstFrame?.toFixed(0)} ready=${r.load.ready?.toFixed(0)} view=${r.load.viewComplete?.toFixed(0)} settled=${r.load.settled?.toFixed(0)}` +
+  console.error(`run ${i + 1}/${RUNS}: firstFrame=${r.load.firstFrame?.toFixed(0)} ready=${r.load.ready?.toFixed(0)} view=${r.load.viewComplete?.toFixed(0)} gpu=${r.load.gpuComplete?.toFixed(0)} settled=${r.load.settled?.toFixed(0)}` +
     (r.path ? ` fps cold=${r.path.cold.fps} warm=${r.path.warm.fps} hitches=${r.path.cold.hitches}/${r.path.warm.hitches}` : ''));
 }
 const agg = (f) => stats(results.map(f).filter((x) => x != null));
@@ -408,6 +410,7 @@ const summary = {
   firstFrameMs: agg((r) => r.load.firstFrame),
   readyMs: agg((r) => r.load.ready),
   viewCompleteMs: agg((r) => r.load.viewComplete),
+  gpuCompleteMs: agg((r) => r.load.gpuComplete),
   settledMs: agg((r) => r.load.settled),
   dataBytes: results[0].load.dataBytes, dataRequests: results[0].load.dataRequests,
   longTasksRun0: results[0].load.longTasks,

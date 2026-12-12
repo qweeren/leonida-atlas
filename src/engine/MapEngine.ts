@@ -460,13 +460,27 @@ export class MapEngine {
     }
 
     this.callbacks.onLoadingProgress?.('Streaming 3D terrain & ocean geometry...', 35);
+    // 'ready' is queued as soon as the last piece is in, so the frame that first draws the complete
+    // view is the one that carries the mark; awaiting the promises below would resume only after
+    // that frame and push the mark a frame later, behind the GPU finishing the first frames.
+    let roadsIn = false;
+    let buildingsIn = false;
+    let overviewIn = false;
+    const readyCheck = () => {
+      if (roadsIn && buildingsIn && overviewIn) this.markOnce('atlas:ready');
+    };
+    roadsP.then(() => { roadsIn = true; readyCheck(); }, () => {});
     const buildingsAdded = buildingsP.then((g) => {
       this.preupload(g);
       if (!this.disposed) this.addGroupsToScene(g, 'buildings');
+      buildingsIn = true;
+      readyCheck();
     });
     overviewP.then((g) => this.preupload(g)).catch(() => {});
     const overviewGroups = await overviewP;
     this.addGroupsToScene(overviewGroups, 'overview');
+    overviewIn = true;
+    readyCheck();
 
     // Start render loop immediately
     this.clock.start();
@@ -1076,6 +1090,28 @@ export class MapEngine {
     this.marksQueued.push(name);
   }
 
+  /**
+   * Benchmark mark 'atlas:gpu-complete': set once the GPU has executed every command issued so far
+   * (a fence, polled without blocking). The frame-based marks only say a frame was issued; this one
+   * includes the GPU work behind it, draw-time shader compiles included.
+   */
+  private markGpuDone(then: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const f = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!f) return then();
+    gl.flush();
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => {
+      if (gl.getSyncParameter(f, gl.SYNC_STATUS) === gl.SIGNALED) {
+        performance.mark('atlas:gpu-complete');
+        gl.deleteSync(f);
+        ch.port1.close();
+        if (!this.disposed) then();
+      } else ch.port2.postMessage(0);
+    };
+    ch.port2.postMessage(0);
+  }
+
   private uploadScene = new THREE.Scene();
 
   /** Sends these groups' buffers to the GPU now (see getUploadMaterial). */
@@ -1307,7 +1343,9 @@ export class MapEngine {
     this.markOnce('atlas:first-frame');
     if (!this.marked.has('atlas:view-complete') && this.marked.has('atlas:ready') && this.viewSectorsLoaded()) {
       this.markOnce('atlas:view-complete');
-      this.callbacks.onViewComplete?.();
+      // The UI mounts once the GPU has finished the map: its first raster runs on the same GPU
+      // thread and would otherwise get ahead of the map's first frame.
+      this.markGpuDone(() => this.callbacks.onViewComplete?.());
       this.updateSectorStreaming(true); // now the sectors around the view
     }
     this.marksDrawn.push(...this.marksQueued);
