@@ -102,11 +102,9 @@ body,
   top: 0;
   left: 0;
   will-change: transform, opacity;
-  pointer-events: auto;
-  cursor: pointer;
+  pointer-events: none;
   white-space: nowrap;
   user-select: none;
-  transition: color 120ms ease;
 }
 
 

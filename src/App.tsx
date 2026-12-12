@@ -296,7 +296,6 @@ export default function App() {
         labels={labels}
         visible={layers.labels}
         theme={theme}
-        onSelectLabel={handleSelectLabel}
       />
 
       {/* 3D-Projected Interactive POI Blips + Magnetic Hover Tooltip */}

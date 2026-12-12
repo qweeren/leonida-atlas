@@ -12,7 +12,6 @@ interface LabelsOverlayProps {
   labels: MapLabel[];
   visible: boolean;
   theme: ThemeName;
-  onSelectLabel: (label: MapLabel) => void;
 }
 
 const tmpVec = new THREE.Vector3();
@@ -59,7 +58,7 @@ function getTierPriority(cat: MapLabel['category']): number {
 }
 
 export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>(
-  ({ labels, visible, theme, onSelectLabel }, ref) => {
+  ({ labels, visible, theme }, ref) => {
     const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
     const [styles, setStyles] = useState<Record<string, LabelStyle>>({});
     useEffect(() => {
@@ -96,7 +95,6 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
 
             if (alpha <= 0.03) {
               el.style.opacity = '0';
-              el.style.pointerEvents = 'none';
               continue;
             }
 
@@ -105,7 +103,6 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
 
             if (tmpVec.z < -1 || tmpVec.z > 1) {
               el.style.opacity = '0';
-              el.style.pointerEvents = 'none';
               continue;
             }
 
@@ -120,7 +117,6 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
 
             if (outOfMargin || inTopLeftHud || inTopRightHud || inBottomHud) {
               el.style.opacity = '0';
-              el.style.pointerEvents = 'none';
               continue;
             }
 
@@ -139,7 +135,6 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
 
             if (overlaps) {
               el.style.opacity = '0';
-              el.style.pointerEvents = 'none';
               continue;
             }
 
@@ -149,7 +144,6 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             const hovered = lb.name === hoveredArea.name && hoveredArea.labelCategories.includes(lb.category);
             el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)${hovered ? ' scale(1.1)' : ''}`;
             el.style.opacity = alpha.toFixed(2);
-            el.style.pointerEvents = alpha > 0.35 ? 'auto' : 'none';
           }
         },
       }),
@@ -158,6 +152,7 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
 
     if (!visible) return null;
 
+    // Labels are drawn text only, as in the game: the cursor, hover and wheel go through to the map.
     return (
       <div
         style={{
@@ -174,10 +169,6 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             ref={(el) => {
               itemRefs.current[idx] = el;
             }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onSelectLabel(lb);
-            }}
             className={`map-label label-${lb.category}`}
             style={{
               opacity: 0,
@@ -186,7 +177,6 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
               // mixed case and no style field differs; city, district and smaller stay as written.
               textTransform: lb.category === 'county' || lb.category === 'state' ? 'uppercase' : undefined,
             }}
-            title={`Fly to ${lb.name}`}
           >
             {lb.name}
           </div>
