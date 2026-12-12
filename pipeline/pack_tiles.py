@@ -314,6 +314,8 @@ def parse_and_accumulate(
         for gi in mod.get("geometries", []):
             geom_to_member[gi] = mname
 
+    member_set = set(members)
+
     raw = glb_path.read_bytes()
     if len(raw) < 28 or raw[:4] != b"glTF":
         return 0
@@ -332,6 +334,12 @@ def parse_and_accumulate(
             except ValueError:
                 gi = mi
         member_name = geom_to_member.get(gi, entry_name)
+        # A building can come as X_building[_int]_std plus X_building[_int]_hd/_hdg, two
+        # versions of the same shell; the game shows one. Keep the detailed one.
+        if member_name.endswith("_std") and any(
+            member_name[:-4] + suf in member_set for suf in ("_hd", "_hdg")
+        ):
+            continue
         layer_name = classify_member(member_name)
         if layer_name is None:
             continue
