@@ -9,6 +9,7 @@ config.local.json
 
 # Extracted GTA VI game data & working caches (NEVER commit game assets!)
 public/data/
+public/fonts/
 work/
 *.rpf
 *.ttpf
@@ -24,3 +25,6 @@ work/
 .DS_Store
 Thumbs.db
 *.log
+
+# Python
+__pycache__/

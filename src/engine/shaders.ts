@@ -2,30 +2,37 @@ import * as THREE from 'three';
 import type { PaletteTheme } from '../types/map';
 
 /**
- * Custom GLSL shaders ported directly from GTA VI's PS_MinimapDraw_65e26d92_Wrapped
- * and PS_MinimapWaterDraw_1c76317a_Wrapped (RDNA2 -> DXIL disassembly):
- *
- * - Exact 8x10 master palette lookup via `_COLOR1.r * 255 / 10`
- * - Exact L0/L1 Spherical Harmonics 3D lighting (0.2820948 / 0.4886025)
- * - Per-vertex ambient occlusion & tint from `_COLOR0`
- * - Smooth 2D <-> 3D height scale extrusion (`uHeightScale`)
- * - Animated quintic value-noise wave shimmer & coastal sheen on water
- * - Atmospheric horizon fog blending to official `fogColor` & `fogTint`
+ * Custom GLSL3 MRT shaders ported from GTA VI's:
+ * - PS_MinimapDraw_65e26d92_Wrapped
+ * - PS_MinimapWaterDraw_1c76317a_Wrapped
+ * - PS_OutlinesRender_a271fabf_Wrapped
+ * - PS_InteriorDraw_3e9c96e1_Wrapped
  */
 
+const OCT_ENCODE_GLSL = /* glsl */ `
+  vec2 octEncode(vec3 n) {
+    n /= (abs(n.x) + abs(n.y) + abs(n.z) + 1e-6);
+    if (n.z < 0.0) {
+      vec2 signNotZero = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+      n.xy = (1.0 - abs(n.yx)) * signNotZero;
+    }
+    return n.xy;
+  }
+`;
+
 export const MINIMAP_VERTEX_SHADER = /* glsl */ `
-  attribute vec4 aColor0;
-  attribute vec4 aColor1;
+  in vec4 aColor0;
+  in vec4 aColor1;
 
   uniform float uHeightScale;
   uniform float uYOffset;
   uniform float uIsBuilding;
 
-  varying vec3 vNormal;
-  varying vec3 vWorldPos;
-  varying vec4 vColor0;
-  varying vec4 vColor1;
-  varying float vOrigHeight;
+  out vec3 vNormal;
+  out vec3 vWorldPos;
+  out vec4 vColor0;
+  out vec4 vColor1;
+  out float vOrigHeight;
 
   void main() {
     vColor0 = aColor0;
@@ -35,7 +42,6 @@ export const MINIMAP_VERTEX_SHADER = /* glsl */ `
     vec3 pos = position;
     // Scale 3D elevation smoothly when transitioning between 2D top-down & 3D perspective
     if (uIsBuilding > 0.5) {
-      // Keep base near ground while scaling vertical silhouette smoothly
       float baseH = min(pos.y, 1.5);
       pos.y = baseH + (pos.y - baseH) * uHeightScale + uYOffset;
     } else {
@@ -65,17 +71,31 @@ export const MINIMAP_FRAGMENT_SHADER = /* glsl */ `
   uniform float uIsReflection;
   uniform float uFogStart;
   uniform float uFogEnd;
+  uniform vec4 uColorTint;
+  uniform float uShEnable;
+  uniform float uLayerOutlineId;
+  uniform vec3 uSh0;   // per-channel L0 coefficient (r,g,b)
+  uniform vec3 uSh1x;  // per-channel L1 coefficients along world x / up / z
+  uniform vec3 uSh1y;
+  uniform vec3 uSh1z;
+  uniform float uShMin;
+  uniform float uShAdd;
+  uniform float uShCurve;
 
-  varying vec3 vNormal;
-  varying vec3 vWorldPos;
-  varying vec4 vColor0;
-  varying vec4 vColor1;
-  varying float vOrigHeight;
+  in vec3 vNormal;
+  in vec3 vWorldPos;
+  in vec4 vColor0;
+  in vec4 vColor1;
+  in float vOrigHeight;
+
+  layout(location = 0) out vec4 gColor;
+  layout(location = 1) out vec4 gMeta;
+
+  ${OCT_ENCODE_GLSL}
 
   vec3 lookupPalette(int row, int col) {
     int idx = clamp(row, 0, 7) * 10 + clamp(col, 0, 9);
     vec3 c = uPalette[idx];
-    // Guard against GTA VI debug magenta sentinel (#ff00ff) for unused slots
     if (c.r > 0.95 && c.g < 0.05 && c.b > 0.95) {
       c = uPalette[clamp(row, 0, 7) * 10];
     }
@@ -85,82 +105,36 @@ export const MINIMAP_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     if (uOpacity <= 0.005) discard;
 
-    // Decode exact GTA VI palette column index from _COLOR1.r (stored in multiples of 10: 0,10,20..90)
     int colIdx = int(floor(vColor1.r * 255.0 / 10.0 + 0.5));
     vec3 palColor = lookupPalette(uPaletteRow, colIdx);
-
-    // Multiply by vertex color0 (AO / subtle shading baked into vertices)
-    vec3 baseColor = palColor * mix(vec3(1.0), vColor0.rgb, 0.85);
+    vec3 baseColor = palColor * vColor0.rgb;
 
     vec3 N = normalize(vNormal);
-    vec3 L = normalize(uSunDir);
 
-    // Ported L0/L1 Spherical Harmonics irradiance from PS_MinimapDraw
-    // L0 = 0.2820948, L1 = 0.4886025
-    float shL0 = 0.2820948;
-    float shL1 = 0.4886025;
-    float ndotl = dot(N, L);
+    // --- Decoded from PS_MinimapDraw_65e26d92 (shaders.rpf pipeline cache, RDNA2 ISA) ---
+    // 1) colour = palette[COLOR1.r] * COLOR0.rgb
+    // 2) colour = mix(colour, ColorTint.rgb, ColorTint.a)          (cbuffer +0xE0)
+    // 3) optional L0/L1 SH lighting (enabled by cbuffer +0x13C > 0):
+    //      irr = max(SH0*0.2820948 + SH1.N*0.4886025, min) + add; x = colour*irr
+    //      colour = x * saturate(pow(x, 1/k))
+    // 4) alpha = COLOR0.a (or a height smoothstep fade, unused here)
+    vec3 c = mix(baseColor, uColorTint.rgb, uColorTint.a);
 
-    vec3 litColor = baseColor;
+    if (uShEnable > 0.0) {
+      vec3 irr = uSh0 * 0.2820948 + (uSh1x * N.x + uSh1y * N.y + uSh1z * N.z) * 0.4886025;
+      irr = max(irr, vec3(uShMin)) + vec3(uShAdd);
+      vec3 x = max(c * irr, vec3(1e-5));
+      c = x * clamp(pow(x, vec3(1.0 / uShCurve)), 0.0, 1.0);
+    }
 
     if (uIsReflection > 0.5) {
-      // Stylized building reflections on water
-      float alpha = uOpacity * 0.42;
-      litColor = baseColor * (uIsDay > 0.5 ? 1.15 : 1.35);
-      gl_FragColor = vec4(litColor, alpha);
+      gColor = vec4(c, uOpacity * vColor0.a);
+      gMeta = vec4(octEncode(N) * 0.5 + 0.5, 0.0, 0.0);
       return;
     }
 
-    if (uIsRoad > 0.5) {
-      // Crisp, readable road ribbons with gentle slope shading
-      float slopeShade = 0.90 + 0.14 * clamp(N.y, 0.0, 1.0) + 0.06 * clamp(ndotl, -0.5, 1.0);
-      litColor = baseColor * slopeShade;
-      // Subtle elevation highlight on bridges / overpasses
-      float bridgeBoost = smoothstep(8.0, 32.0, vOrigHeight) * 0.10;
-      litColor += vec3(bridgeBoost);
-    } else if (uIsBuilding > 0.5) {
-      // Architectural 3D building shading matching GTA VI's 3D pause map
-      float upFace = smoothstep(0.55, 0.92, N.y);
-      float shIrrad = clamp(shL0 * 2.55 + shL1 * (ndotl * 0.85 + N.y * 0.55), 0.48, 1.32);
-
-      // Sunlit roof vs shaded facade contrast
-      vec3 roofTint = mix(vec3(1.06, 1.09, 1.16), vec3(1.10, 1.12, 1.15), uIsDay);
-      vec3 wallTint = mix(vec3(0.72, 0.77, 0.90), vec3(0.78, 0.83, 0.90), uIsDay);
-      vec3 faceMod = mix(wallTint, roofTint, upFace);
-
-      // Height gradient: taller skyscrapers catch crisp skyline glow
-      float skyGrad = smoothstep(4.0, 120.0, vOrigHeight);
-      vec3 heightTint = mix(vec3(0.92, 0.94, 0.98), vec3(1.16, 1.20, 1.28), skyGrad);
-
-      litColor = baseColor * shIrrad * faceMod * heightTint;
-
-      // Subtle rim / bevel sheen on night mode skyscrapers
-      if (uIsDay < 0.5) {
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-        litColor += vec3(0.10, 0.16, 0.28) * rim * (0.35 + 0.65 * skyGrad);
-      }
-    } else {
-      // 3D Terrain topographic relief shading (Mount Kalaga, coastlines, valleys)
-      float relief = clamp(shL0 * 2.85 + shL1 * (ndotl * 0.72 + N.y * 0.35), 0.62, 1.24);
-      // Subtle elevation contour lift on high peaks
-      float elevLift = smoothstep(18.0, 260.0, vOrigHeight) * (uIsDay > 0.5 ? 0.12 : 0.16);
-      litColor = baseColor * relief + baseColor * elevLift;
-    }
-
-    // Distance atmospheric horizon fog (matching GTA VI fogColor / fogTint)
-    float camDist = length(cameraPosition - vWorldPos);
-    float fogFactor = smoothstep(uFogStart, uFogEnd, camDist);
-    // Keep fog subtle when viewing top-down, richer when tilted toward the horizon
-    vec3 viewDir = normalize(vWorldPos - cameraPosition);
-    float horizonFactor = smoothstep(-0.85, -0.15, viewDir.y);
-    float finalFog = clamp(fogFactor * (0.28 + 0.72 * horizonFactor), 0.0, 0.82);
-
-    vec3 fogTarget = mix(uFogColor, uFogTint, 0.35);
-    litColor = mix(litColor, fogTarget, finalFog);
-
-    float outAlpha = uOpacity * vColor0.a;
-    gl_FragColor = vec4(litColor, outAlpha);
+    gColor = vec4(c, uOpacity * vColor0.a);
+    gMeta = vec4(octEncode(N) * 0.5 + 0.5, vColor1.g, uLayerOutlineId);
   }
 `;
 
@@ -178,14 +152,19 @@ export const WATER_FRAGMENT_SHADER = /* glsl */ `
   uniform float uFogStart;
   uniform float uFogEnd;
   uniform float uIsShallows;
+  uniform float uLayerOutlineId;
 
-  varying vec3 vNormal;
-  varying vec3 vWorldPos;
-  varying vec4 vColor0;
-  varying vec4 vColor1;
-  varying float vOrigHeight;
+  in vec3 vNormal;
+  in vec3 vWorldPos;
+  in vec4 vColor0;
+  in vec4 vColor1;
+  in float vOrigHeight;
 
-  // Ported quintic value noise from PS_MinimapWaterDraw_1c76317a_Wrapped
+  layout(location = 0) out vec4 gColor;
+  layout(location = 1) out vec4 gMeta;
+
+  ${OCT_ENCODE_GLSL}
+
   float hash21(vec2 p) {
     vec2 f = fract(p * 0.3183099);
     return fract(125000.0 * f.x * f.y * (f.x + f.y));
@@ -217,35 +196,22 @@ export const WATER_FRAGMENT_SHADER = /* glsl */ `
     int colIdx = int(floor(vColor1.r * 255.0 / 10.0 + 0.5));
     vec3 baseColor = lookupPalette(uPaletteRow, colIdx) * vColor0.rgb;
 
-    // Animated two-octave procedural wave shimmer matching PS_MinimapWaterDraw
-    vec2 uv1 = vWorldPos.xz * 0.0045 + vec2(uTime * 0.06, -uTime * 0.035);
-    vec2 uv2 = vWorldPos.xz * 0.0115 + vec2(-uTime * 0.04, uTime * 0.05);
-    float w1 = quinticNoise(uv1);
-    float w2 = quinticNoise(uv2);
-    float wave = (w1 * 0.65 + w2 * 0.35) * 2.0 - 1.0;
+    // --- Decoded from PS_MinimapWaterDraw_1c76317a ---
+    // colour = palette * COLOR0.rgb (no lighting); then a screen-space water texture
+    // (slot t75, UVs wobbled by animated value noise) is blended in at 0.175 * tex.a,
+    // a 0.15 shoreline term is added, and +-1/255 dither is applied.
+    // The water texture itself is not extracted yet: its blend is approximated with
+    // the palette's own light-water variant, animated with the same noise.
+    vec2 uv1 = gl_FragCoord.xy * 0.0285 + vec2(uTime * 0.6, -uTime * 0.35);
+    float n = quinticNoise(uv1) * 0.6 + quinticNoise(uv1 * 2.3 + 7.0) * 0.4;
+    vec3 texCol = vec3(0.510, 0.761, 0.851); // #82c2d9, palette water col1 variant 1
+    vec3 color = baseColor + (texCol - baseColor) * (0.175 * n);
+    float dither = (hash21(gl_FragCoord.xy) - 0.5) * (2.0 / 255.0);
+    color = clamp(color + dither, 0.0, 1.0);
+    vec3 perturbedN = vec3(0.0, 1.0, 0.0);
 
-    // Gentle wave shimmer + coastal specular
-    vec3 V = normalize(cameraPosition - vWorldPos);
-    vec3 L = normalize(uSunDir);
-    vec3 perturbedN = normalize(vec3(wave * 0.045, 1.0, (w2 - 0.5) * 0.045));
-    vec3 H = normalize(L + V);
-    float spec = pow(max(dot(perturbedN, H), 0.0), 48.0);
-
-    vec3 shimmerTint = uIsDay > 0.5 ? vec3(0.65, 0.92, 0.98) : vec3(0.28, 0.44, 0.78);
-    float shimmerAmt = uIsShallows > 0.5 ? 0.075 : 0.048;
-    vec3 color = baseColor + shimmerTint * (wave * shimmerAmt) + shimmerTint * (spec * (uIsDay > 0.5 ? 0.22 : 0.14));
-
-    // Distance horizon fog
-    float camDist = length(cameraPosition - vWorldPos);
-    float fogFactor = smoothstep(uFogStart, uFogEnd, camDist);
-    vec3 viewDir = normalize(vWorldPos - cameraPosition);
-    float horizonFactor = smoothstep(-0.85, -0.15, viewDir.y);
-    float finalFog = clamp(fogFactor * (0.30 + 0.70 * horizonFactor), 0.0, 0.85);
-
-    vec3 fogTarget = mix(uFogColor, uFogTint, 0.35);
-    color = mix(color, fogTarget, finalFog);
-
-    gl_FragColor = vec4(color, uOpacity);
+    gColor = vec4(color, uOpacity);
+    gMeta = vec4(octEncode(perturbedN) * 0.5 + 0.5, vColor1.g, uLayerOutlineId);
   }
 `;
 
@@ -279,6 +245,17 @@ export function buildPaletteArray(theme: PaletteTheme): THREE.Vector3[] {
     }
   }
   return arr;
+}
+
+// Per-layer outline id (field 944e83a1 of each layer in data.rpf@1c2fb000). The
+// game writes it to the meta target's .w; edges appear where it changes.
+function outlineIdForLayer(layerId: number): number {
+  if (layerId <= 2) return 1;                 // water / shallows / water routes
+  if (layerId === 3 || layerId === 4) return 64; // terrain / terrain detail
+  if (layerId === 9) return 208;              // rail
+  if (layerId === 8 || layerId === 12) return 1; // lanes, tunnels
+  if (layerId >= 5 && layerId <= 11) return 160; // roads, runway, racetrack
+  return 112;                                 // buildings, helipads, reflections
 }
 
 export function createLayerMaterial(
@@ -315,8 +292,8 @@ export function createLayerMaterial(
   const uniforms: LayerShaderUniforms = {
     uPalette: { value: sharedPalette },
     uPaletteRow: { value: paletteRow },
-    uFogColor: { value: new THREE.Color(theme.fogColor) },
-    uFogTint: { value: new THREE.Color(theme.fogTint) },
+    uFogColor: { value: new THREE.Color().setRGB(theme.fogColorRgba[0], theme.fogColorRgba[1], theme.fogColorRgba[2], THREE.LinearSRGBColorSpace) },
+    uFogTint: { value: new THREE.Color().setRGB(theme.fogTintRgba[0], theme.fogTintRgba[1], theme.fogTintRgba[2], THREE.LinearSRGBColorSpace) },
     uSunDir: { value: new THREE.Vector3(0.45, 0.78, 0.42).normalize() },
     uOpacity: { value: 1.0 },
     uHeightScale: { value: 1.0 },
@@ -329,9 +306,25 @@ export function createLayerMaterial(
     uTime: { value: 0.0 },
     uFogStart: { value: 11000.0 },
     uFogEnd: { value: 30000.0 },
+    // Recorded from PS_MinimapDraw's constant buffer in game (VODKA pass recorder):
+    // ColorTint (+0xE0) weight is 0 for every map draw.
+    uColorTint: { value: new THREE.Vector4(1, 1, 1, 0) },
+    // SH lighting (+0x100..+0x13C): on for terrain and buildings, off for roads/water/rail.
+    // Same coefficients in all three channels; min 0.95, add 0.1, curve 2.0. Game normals
+    // are z-up: game (x, y, z) = app (x, -z, y).
+    uShEnable: { value: isBuilding || layerId === 3 || layerId === 4 ? 1.0 : 0.0 },
+    uLayerOutlineId: { value: outlineIdForLayer(layerId) / 255.0 },
+    uSh0: { value: new THREE.Vector3(1.47164, 1.47164, 1.47164) },
+    uSh1x: { value: new THREE.Vector3(0.06825, 0.06825, 0.06825) },
+    uSh1y: { value: new THREE.Vector3(1.15814, 1.15814, 1.15814) },
+    uSh1z: { value: new THREE.Vector3(-0.76905, -0.76905, -0.76905) },
+    uShMin: { value: 0.95 },
+    uShAdd: { value: 0.1 },
+    uShCurve: { value: 2.0 },
   };
 
   return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
     vertexShader: MINIMAP_VERTEX_SHADER,
     fragmentShader: isWater ? WATER_FRAGMENT_SHADER : MINIMAP_FRAGMENT_SHADER,
     uniforms,
@@ -341,5 +334,249 @@ export function createLayerMaterial(
     polygonOffset: isRoad || layerId === 4 || layerId === 15,
     polygonOffsetFactor: isRoad ? -2 : -1,
     polygonOffsetUnits: isRoad ? -2 : -1,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// PS_OutlinesRender_a271fabf_Wrapped: Full-Screen Screen-Space Contour Pass
+// ---------------------------------------------------------------------------
+
+export interface OutlinePostUniforms {
+  [uniform: string]: THREE.IUniform;
+  tColor: THREE.IUniform<THREE.Texture | null>;
+  tMeta: THREE.IUniform<THREE.Texture | null>;
+  tDepth: THREE.IUniform<THREE.Texture | null>;
+  uTexelSize: THREE.IUniform<THREE.Vector2>;
+  uCameraNear: THREE.IUniform<number>;
+  uCameraFar: THREE.IUniform<number>;
+  uIsDay: THREE.IUniform<number>;
+  uOutlineStrength: THREE.IUniform<number>;
+  uEdgeWidth: THREE.IUniform<number>;
+  uEdgeBlend: THREE.IUniform<number>;
+}
+
+const OUTLINE_POST_VERTEX_SHADER = /* glsl */ `
+  out vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+const OUTLINE_POST_FRAGMENT_SHADER = /* glsl */ `
+  precision highp float;
+
+  uniform sampler2D tColor;
+  uniform sampler2D tMeta;
+  uniform sampler2D tDepth;
+  uniform vec2 uTexelSize;
+  uniform float uCameraNear;
+  uniform float uCameraFar;
+  uniform float uIsDay;
+  uniform float uOutlineStrength;
+  uniform float uEdgeWidth;
+  uniform float uEdgeBlend;
+
+  // Edge colours for groups 2..11, minimap PSO table b200de620ab80bea (first entry):
+  // field 2c56582a (day) and c206ef0f (night, matches the recorded constant buffer).
+  const vec3 EDGE_DAY[10] = vec3[10](vec3(1.0000, 1.0000, 1.0000), vec3(0.5529, 0.6000, 0.6784), vec3(0.3451, 0.4275, 0.5490), vec3(0.7020, 0.7333, 0.8000), vec3(0.7137, 0.7255, 0.7529), vec3(0.6471, 0.7059, 0.8275), vec3(0.6078, 0.6431, 0.7098), vec3(0.5137, 0.6078, 0.7333), vec3(0.6902, 0.6353, 0.4118), vec3(0.3961, 0.3608, 0.3098));
+  const vec3 EDGE_NIGHT[10] = vec3[10](vec3(1.0000, 1.0000, 1.0000), vec3(0.0667, 0.1176, 0.1961), vec3(0.0980, 0.1569, 0.2353), vec3(0.1216, 0.1765, 0.2588), vec3(0.2353, 0.2431, 0.3176), vec3(0.2353, 0.2431, 0.3176), vec3(0.1725, 0.2118, 0.3176), vec3(0.1686, 0.1882, 0.3333), vec3(0.6902, 0.6353, 0.4118), vec3(0.3961, 0.3608, 0.3098));
+
+  in vec2 vUv;
+  out vec4 fragColor;
+
+  vec3 octDecode(vec2 f) {
+    f = f * 2.0 - 1.0;
+    vec3 n = vec3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
+    float t = clamp(-n.z, 0.0, 1.0);
+    n.x += n.x >= 0.0 ? -t : t;
+    n.y += n.y >= 0.0 ? -t : t;
+    return normalize(n);
+  }
+
+  float linearizeDepth(float d) {
+    float z = d * 2.0 - 1.0;
+    return (2.0 * uCameraNear * uCameraFar) / max(uCameraFar + uCameraNear - z * (uCameraFar - uCameraNear), 0.0001);
+  }
+
+  // Decoded from PS_OutlinesRender_a271fabf (map_FogWithOutlines).
+  // Edge vector from two diagonal sample pairs: 3 x normal delta + 204 x layer-id
+  // delta (meta.w, 51*4) + a depth term; its length is antialiased with the quad
+  // derivative, smoothstepped and scaled. The centre pixel's edge group (meta.z*51)
+  // picks the colour: 0 = none, 1 = 0.6 x colour, >1 = EDGE table[group - 2].
+  vec4 tap(vec2 o, out float d) {
+    vec2 uv = clamp(vUv + o * uEdgeWidth * uTexelSize, vec2(0.0), vec2(1.0));
+    d = linearizeDepth(texture(tDepth, uv).r);
+    return texture(tMeta, uv);
+  }
+
+  void main() {
+    vec4 cColor = texture(tColor, vUv);
+    vec4 cMeta  = texture(tMeta, vUv);
+    int edgeGroupID = int(floor(cMeta.z * 51.0 + 0.5));
+
+    float d0, d1, d2, d3;
+    vec4 mA = tap(vec2(-1.0, -1.0), d0);
+    vec4 mB = tap(vec2( 1.0,  1.0), d1);
+    vec4 mC = tap(vec2( 1.0, -1.0), d2);
+    vec4 mD = tap(vec2(-1.0,  1.0), d3);
+    float cDepth = max(linearizeDepth(texture(tDepth, vUv).r), 1.0);
+
+    float idAB = 204.0 * (mB.w - mA.w);
+    float idCD = 204.0 * (mD.w - mC.w);
+    float dAB = (d1 - d0) / cDepth * 66.0;
+    float dCD = (d3 - d2) / cDepth * 66.0;
+    vec2 eAB = 3.0 * (mB.xy - mA.xy) + vec2(idAB + dAB);
+    vec2 eCD = 3.0 * (mD.xy - mC.xy) + vec2(idCD + dCD);
+    float e = sqrt(dot(eAB, eAB) + dot(eCD, eCD));
+
+    float fw = max(fwidth(e), 1e-4);
+    float t = clamp((e - (0.5 - fw)) / (2.0 * fw), 0.0, 1.0);
+    float edgeFactor = t * t * (3.0 - 2.0 * t) * uOutlineStrength;
+
+    vec3 finalRgb = cColor.rgb;
+    if (edgeGroupID > 0 && edgeFactor > 0.1) {
+      vec3 target = 0.6 * cColor.rgb;
+      if (edgeGroupID > 1) {
+        int i = clamp(edgeGroupID - 2, 0, 9);
+        target = uIsDay > 0.5 ? EDGE_DAY[i] : EDGE_NIGHT[i];
+      }
+      finalRgb = cColor.rgb + (target - cColor.rgb) * edgeFactor * uEdgeBlend;
+    }
+    fragColor = vec4(finalRgb, 1.0);
+  }
+`;
+
+export function setOutlineTargetSize(mat: THREE.ShaderMaterial, w: number, h: number): void {
+  const u = mat.uniforms as OutlinePostUniforms;
+  u.uTexelSize.value.set(1 / w, 1 / h);
+  u.uEdgeWidth.value = 1.2 * h / 2160;
+}
+
+export function createOutlinePostMaterial(
+  near: number,
+  far: number,
+  isDay: boolean
+): THREE.ShaderMaterial {
+  const uniforms: OutlinePostUniforms = {
+    tColor: { value: null },
+    tMeta: { value: null },
+    tDepth: { value: null },
+    uTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
+    uCameraNear: { value: near },
+    uCameraFar: { value: far },
+    uIsDay: { value: isDay ? 1.0 : 0.0 },
+    // Recorded from PS_OutlinesRender's constant buffer in game: strength +0x2C = 0.3
+    // (PSO field f33f3919), blend +0x04 = 0.8, width +0x00 = 1.2 px at 2160 lines
+    // (scaled to this target's height by setOutlineTargetSize).
+    uOutlineStrength: { value: 0.3 },
+    uEdgeWidth: { value: 1.2 * 720 / 2160 },
+    uEdgeBlend: { value: 0.8 },
+  };
+
+  return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: OUTLINE_POST_VERTEX_SHADER,
+    fragmentShader: OUTLINE_POST_FRAGMENT_SHADER,
+    uniforms,
+    depthTest: false,
+    depthWrite: false,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// PS_InteriorDraw_3e9c96e1_Wrapped: Multi-Floor Interior Floorplan Shader
+// ---------------------------------------------------------------------------
+
+export interface InteriorShaderUniforms {
+  [uniform: string]: THREE.IUniform;
+  uInteriorPalette: THREE.IUniform<THREE.Vector3[]>;
+  uOpacity: THREE.IUniform<number>;
+  uHeightScale: THREE.IUniform<number>;
+  uYOffset: THREE.IUniform<number>;
+}
+
+const INTERIOR_VERTEX_SHADER = /* glsl */ `
+  in vec4 aColor0;
+  in vec4 aColor1;
+
+  uniform float uHeightScale;
+  uniform float uYOffset;
+
+  out vec3 vNormal;
+  out vec4 vColor0;
+  out vec4 vColor1;
+
+  void main() {
+    vColor0 = aColor0;
+    vColor1 = aColor1;
+
+    vec3 pos = position;
+    pos.y = pos.y * mix(0.05, 1.0, uHeightScale) + uYOffset;
+
+    vec4 worldPos = modelMatrix * vec4(pos, 1.0);
+    vNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+  }
+`;
+
+const INTERIOR_FRAGMENT_SHADER = /* glsl */ `
+  precision highp float;
+
+  uniform vec3 uInteriorPalette[10];
+  uniform float uOpacity;
+
+  in vec3 vNormal;
+  in vec4 vColor0;
+  in vec4 vColor1;
+
+  layout(location = 0) out vec4 gColor;
+  layout(location = 1) out vec4 gMeta;
+
+  ${OCT_ENCODE_GLSL}
+
+  void main() {
+    if (uOpacity <= 0.005) discard;
+
+    int palIdx = clamp(int(floor(vColor1.r * 26.0 + 0.001)), 0, 9);
+    vec3 rgb = uInteriorPalette[palIdx] * vColor0.rgb;
+    float alpha = vColor0.a * uOpacity;
+    if (alpha <= 0.01) discard;
+
+    gColor = vec4(rgb, alpha);
+    gMeta = vec4(octEncode(normalize(vNormal)) * 0.5 + 0.5, vColor1.g, 112.0 / 255.0);
+  }
+`;
+
+export function parseHexPalette(hexList: string[]): THREE.Vector3[] {
+  const out: THREE.Vector3[] = [];
+  for (let i = 0; i < 10; i++) {
+    const c = new THREE.Color(hexList[i] || '#ffffff');
+    out.push(new THREE.Vector3(c.r, c.g, c.b));
+  }
+  return out;
+}
+
+export function createInteriorMaterial(
+  paletteHex: string[] = [
+    '#ffffff', '#111e32', '#19283c', '#1f2d42', '#3c3e51',
+    '#3c3e51', '#2c3651', '#2b3055', '#b0a269', '#655c4f',
+  ]
+): THREE.ShaderMaterial {
+  const uniforms: InteriorShaderUniforms = {
+    uInteriorPalette: { value: parseHexPalette(paletteHex) },
+    uOpacity: { value: 1.0 },
+    uHeightScale: { value: 1.0 },
+    uYOffset: { value: 1.2 },
+  };
+
+  return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: INTERIOR_VERTEX_SHADER,
+    fragmentShader: INTERIOR_FRAGMENT_SHADER,
+    uniforms,
+    side: THREE.DoubleSide,
+    transparent: true,
+    depthWrite: true,
   });
 }

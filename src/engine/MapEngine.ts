@@ -2,27 +2,55 @@ import * as THREE from 'three';
 import type {
   CameraSnapshot,
   HoverInfo,
+  InteriorSectorInfo,
+  InteriorsManifest,
   LayerToggleState,
   ManifestData,
   MapLabel,
+  MapPoi,
   PalettesData,
+  RegionPolygon,
+  RegionsData,
   RouteResult,
   SectorInfo,
   ThemeName,
 } from '../types/map';
-import { buildPaletteArray, createLayerMaterial, type LayerShaderUniforms } from './shaders';
+import {
+  buildPaletteArray,
+  createInteriorMaterial,
+  createLayerMaterial,
+  createOutlinePostMaterial,
+  setOutlineTargetSize,
+  parseHexPalette,
+  type InteriorShaderUniforms,
+  type LayerShaderUniforms,
+  type OutlinePostUniforms,
+} from './shaders';
 import { fetchLmap, type ParsedLayerGroup } from './TileLoader';
 import { RoadRouter } from './Router';
+
+// Palette values are sRGB and the shaders write them unconverted, so keep them raw.
+function rawColor(rgba: number[]): THREE.Color {
+  return new THREE.Color().setRGB(rgba[0], rgba[1], rgba[2], THREE.LinearSRGBColorSpace);
+}
 
 export interface EngineCallbacks {
   onLoadingProgress?: (status: string, progress: number) => void;
   onReady?: (stats: { overviewTris: number; totalSectors: number; roadsReady: boolean }) => void;
   onCameraMove?: (snap: CameraSnapshot) => void;
   onHover?: (info: HoverInfo | null) => void;
+  onHoveredPoiChange?: (poi: MapPoi | null) => void;
   onMapClick?: (worldPos: [number, number, number], isShift: boolean) => void;
-  onRouteChange?: (route: RouteResult | null, start: [number, number, number] | null, end: [number, number, number] | null) => void;
+  onRouteChange?: (
+    route: RouteResult | null,
+    start: [number, number, number] | null,
+    end: [number, number, number] | null
+  ) => void;
   onSectorsLoaded?: (loaded: number, total: number) => void;
+  onNearbyFloorsChange?: (floors: number[]) => void;
+  onCustomMarkersChange?: (markers: [number, number, number][]) => void;
   onFrameLabels?: (camera: THREE.PerspectiveCamera, width: number, height: number, zoomFactor: number) => void;
+  onFrameBlips?: (camera: THREE.PerspectiveCamera, width: number, height: number, zoomFactor: number) => void;
 }
 
 const DEFAULT_LAYERS: LayerToggleState = {
@@ -35,22 +63,53 @@ const DEFAULT_LAYERS: LayerToggleState = {
   hdBuildings: true,
   reflections: true,
   labels: true,
+  countyOutlines: true,
+  interiors: true,
+  blips: true,
   wireframe: false,
 };
+
+// Authentic GTA VI Pause Map camera constants (from UIMapViewNavigable & 1c2fb000)
+const CAMERA_FOV = 20;
+const CAMERA_NEAR = 12;
+const CAMERA_FAR = 95000;
+const MIN_DISTANCE = 600;
+const MAX_DISTANCE = 48000;
+const INITIAL_DISTANCE = 14800;
+const ZOOM_TILT_START = 0.1;
+const ZOOM_TILT_END = 0.583333;
+const INITIAL_TILT_RAD = (45 * Math.PI) / 180;
+const MAX_TILT_RAD = (65 * Math.PI) / 180;
+const KALAGA_CENTER_X = -3450;
+const KALAGA_CENTER_Z = -6450; // RAGE Y = +6450 -> Three.js Z = -6450
+const KALAGA_INNER_R = 750;
+const KALAGA_OUTER_R = 1500;
+const KALAGA_MIN_DIST = 1650;
+const POI_SNAP_RADIUS_PX = 28;
 
 export class MapEngine {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
+  private overlayScene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private callbacks: EngineCallbacks;
+
+  // 2-Pass MRT + Outline Post-Processing
+  private mrtTarget!: THREE.WebGLRenderTarget;
+  private postScene: THREE.Scene;
+  private postCamera: THREE.OrthographicCamera;
+  private outlinePostMaterial!: THREE.ShaderMaterial;
 
   private palettes!: PalettesData;
   private manifest!: ManifestData;
   private labels: MapLabel[] = [];
+  private pois: MapPoi[] = [];
+  private regions: RegionsData | null = null;
+  private interiorsManifest: InteriorsManifest | null = null;
   private router = new RoadRouter();
 
-  private themeName: ThemeName = 'night';
+  private themeName: ThemeName = 'day';
   private sharedPalette: THREE.Vector3[] = [];
   private layerMaterials = new Map<number, THREE.ShaderMaterial>();
   private layerMeshes = new Map<number, THREE.Mesh[]>();
@@ -63,12 +122,36 @@ export class MapEngine {
   private activeFetches = 0;
   private readonly maxConcurrentFetches = 4;
 
+  // Multi-floor interior streaming state
+  private interiorMaterial!: THREE.ShaderMaterial;
+  private loadedInteriorSectors = new Set<string>();
+  private pendingInteriorSectors = new Set<string>();
+  private interiorSectorMeshes: { sector: InteriorSectorInfo; floor: number; mesh: THREE.Mesh }[] = [];
+  private activeFloor = 0;
+  private nearbyFloorsKey = '';
+
+  // County & region outline state
+  private regionsGroup = new THREE.Group();
+  private countyLines: { name: string; poly: RegionPolygon; line: THREE.LineLoop; mat: THREE.LineBasicMaterial }[] = [];
+  private hoveredCounty: string | null = null;
+
+  // 3D Cursor reticle & custom markers
+  private reticleGroup = new THREE.Group();
+  private reticleOuterMat!: THREE.MeshBasicMaterial;
+  private reticleInnerMat!: THREE.MeshBasicMaterial;
+  private hasHoverPos = false;
+  private lastHoverWorld: [number, number, number] = [0, 0, 0];
+  private hoveredPoi: MapPoi | null = null;
+
+  private markersGroup = new THREE.Group();
+  private customMarkers: [number, number, number][] = [];
+
   // Camera state (smoothly damped)
-  private target = new THREE.Vector3(-900, 0, -500); // Vice City center
+  private target = new THREE.Vector3(-900, 0, -500);
   private desiredTarget = new THREE.Vector3(-900, 0, -500);
-  private distance = 6800;
-  private desiredDistance = 6800;
-  private pitch = 0.62; // radians from straight down (0 = 2D, 1.08 = deep 3D)
+  private distance = INITIAL_DISTANCE;
+  private desiredDistance = INITIAL_DISTANCE;
+  private pitch = 0.62;
   private desiredPitch = 0.62;
   private bearing = 0.0;
   private desiredBearing = 0.0;
@@ -104,9 +187,10 @@ export class MapEngine {
   private gpsStart: [number, number, number] | null = null;
   private gpsEnd: [number, number, number] | null = null;
   private routeMaterial: THREE.ShaderMaterial | null = null;
+  private waypointPulseRing: THREE.Mesh | null = null;
   private currentRoute: RouteResult | null = null;
 
-  // Sun angle (degrees azimuth)
+  // Sun angle
   private sunAzimuth = 42;
   private sunElevation = 52;
 
@@ -121,26 +205,104 @@ export class MapEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#060514');
-    this.scene.add(this.gpsGroup);
+
+    this.overlayScene = new THREE.Scene();
+    this.overlayScene.add(this.regionsGroup);
+    this.overlayScene.add(this.gpsGroup);
+    this.overlayScene.add(this.markersGroup);
+    this.overlayScene.add(this.reticleGroup);
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(44, w / h, 4, 95000);
+    this.camera = new THREE.PerspectiveCamera(CAMERA_FOV, w / h, CAMERA_NEAR, CAMERA_FAR);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
-      logarithmicDepthBuffer: true,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const dpr = Math.min(window.devicePixelRatio, 2);
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.autoClear = false;
     container.appendChild(this.renderer.domElement);
 
+    // Initialize 2-pass MRT render target + outline post-processing quad
+    const rw = Math.max(1, Math.floor(w * dpr));
+    const rh = Math.max(1, Math.floor(h * dpr));
+    this.mrtTarget = this.createMrtTarget(rw, rh);
+
+    this.outlinePostMaterial = createOutlinePostMaterial(CAMERA_NEAR, CAMERA_FAR, false);
+    const postU = this.outlinePostMaterial.uniforms as OutlinePostUniforms;
+    postU.tColor.value = this.mrtTarget.textures[0];
+    postU.tMeta.value = this.mrtTarget.textures[1];
+    postU.tDepth.value = this.mrtTarget.depthTexture;
+    setOutlineTargetSize(this.outlinePostMaterial, rw, rh);
+
+    this.postScene = new THREE.Scene();
+    this.postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.outlinePostMaterial);
+    quad.frustumCulled = false;
+    this.postScene.add(quad);
+
+    this.interiorMaterial = createInteriorMaterial();
+    this.initReticle();
     this.bindEvents();
   }
 
-  async init(): Promise<{ manifest: ManifestData; palettes: PalettesData; labels: MapLabel[] }> {
+  private createMrtTarget(rw: number, rh: number): THREE.WebGLRenderTarget {
+    const depthTex = new THREE.DepthTexture(rw, rh);
+    depthTex.format = THREE.DepthFormat;
+    depthTex.type = THREE.UnsignedIntType;
+    depthTex.minFilter = THREE.NearestFilter;
+    depthTex.magFilter = THREE.NearestFilter;
+
+    return new THREE.WebGLRenderTarget(rw, rh, {
+      count: 2,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: true,
+      depthTexture: depthTex,
+    });
+  }
+
+  private initReticle(): void {
+    const outerGeo = new THREE.RingGeometry(14, 18, 36);
+    outerGeo.rotateX(-Math.PI / 2);
+    this.reticleOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xfd8ab4,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+    });
+    const outerMesh = new THREE.Mesh(outerGeo, this.reticleOuterMat);
+
+    const innerGeo = new THREE.RingGeometry(3, 5.5, 24);
+    innerGeo.rotateX(-Math.PI / 2);
+    this.reticleInnerMat = new THREE.MeshBasicMaterial({
+      color: 0x22e8cd,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+    });
+    const innerMesh = new THREE.Mesh(innerGeo, this.reticleInnerMat);
+
+    this.reticleGroup.add(outerMesh);
+    this.reticleGroup.add(innerMesh);
+    this.reticleGroup.visible = false;
+  }
+
+  async init(): Promise<{
+    manifest: ManifestData;
+    palettes: PalettesData;
+    labels: MapLabel[];
+    pois: MapPoi[];
+    regions: RegionsData | null;
+  }> {
     this.callbacks.onLoadingProgress?.('Loading Leonida metadata & palettes...', 10);
 
     const [palRes, manRes, labRes] = await Promise.all([
@@ -157,26 +319,49 @@ export class MapEngine {
     const labJson = await labRes.json();
     this.labels = labJson.labels || [];
 
+    // Gracefully load optional enhanced datasets (regions, POIs, interiors manifest)
+    const [regRes, poiRes, intRes] = await Promise.all([
+      fetch('/data/regions.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch('/data/pois.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch('/data/interiors_manifest.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]);
+
+    if (regRes) {
+      this.regions = regRes as RegionsData;
+      this.buildRegionOutlines(this.regions);
+    }
+    if (poiRes) {
+      this.pois = Array.isArray(poiRes) ? poiRes : poiRes.pois || [];
+    }
+    if (intRes) {
+      this.interiorsManifest = intRes as InteriorsManifest;
+      this.updateInteriorPalette();
+    }
+
     this.initMaterials();
     this.parseHashCamera();
+    if (this.perspective3D && this.autoTilt) {
+      this.pitch = this.computeAutoPitch(this.distance);
+      this.desiredPitch = this.pitch;
+    }
 
-    // 1. Load overview.lmap (full Leonida landmass, ocean, shallows, interstates, highways)
+    // 1. Load overview.lmap
     this.callbacks.onLoadingProgress?.('Streaming 3D terrain & ocean geometry...', 35);
     const overviewGroups = await fetchLmap(`/data/${this.manifest.overview.file}`);
     this.addGroupsToScene(overviewGroups, 'overview');
 
-    // Start render loop IMMEDIATELY so user sees Leonida right away!
+    // Start render loop immediately
     this.clock.start();
     this.animate();
 
-    // 2. Load buildings.lmap (all 3D buildings across Leonida) right behind overview
+    // 2. Load buildings.lmap
     this.callbacks.onLoadingProgress?.('Streaming 3D city skylines...', 72);
     if (this.manifest.buildings) {
       const bldgGroups = await fetchLmap(`/data/${this.manifest.buildings.file}`);
       this.addGroupsToScene(bldgGroups, 'buildings');
     }
 
-    // 3. Load road graph in background (non-blocking)
+    // 3. Load road graph
     this.callbacks.onLoadingProgress?.('Loading GPS road network...', 90);
     const roadsReady = await this.router.load('/data/roads.bin');
 
@@ -187,17 +372,24 @@ export class MapEngine {
       roadsReady,
     });
 
-    // Kick off initial detail sector streaming near current camera
     this.updateSectorStreaming(true);
 
-    return { manifest: this.manifest, palettes: this.palettes, labels: this.labels };
+    return {
+      manifest: this.manifest,
+      palettes: this.palettes,
+      labels: this.labels,
+      pois: this.pois,
+      regions: this.regions,
+    };
   }
 
   private initMaterials(): void {
     const theme = this.palettes.themes[this.themeName];
     this.sharedPalette = buildPaletteArray(theme);
-    this.scene.background = new THREE.Color(theme.fogColor);
+    this.scene.background = rawColor(theme.fogColorRgba);
     const isDay = this.themeName === 'day' || this.themeName === 'radarDay';
+
+    (this.outlinePostMaterial.uniforms as OutlinePostUniforms).uIsDay.value = isDay ? 1.0 : 0.0;
 
     for (const [, def] of Object.entries(this.manifest.layers)) {
       const mat = createLayerMaterial(def.id, def.paletteRow, this.sharedPalette, theme, isDay);
@@ -207,6 +399,19 @@ export class MapEngine {
     this.updateSunUniforms();
   }
 
+  private updateInteriorPalette(): void {
+    if (!this.interiorsManifest) return;
+    const isDay = this.themeName === 'day' || this.themeName === 'radarDay';
+    const hex = isDay ? this.interiorsManifest.dayPalette : this.interiorsManifest.nightPalette;
+    if (hex && hex.length > 0) {
+      const next = parseHexPalette(hex);
+      const u = this.interiorMaterial.uniforms as InteriorShaderUniforms;
+      for (let i = 0; i < 10; i++) {
+        u.uInteriorPalette.value[i].copy(next[i]);
+      }
+    }
+  }
+
   private addGroupsToScene(groups: ParsedLayerGroup[], tag: string): void {
     for (const g of groups) {
       const mat = this.layerMaterials.get(g.layerId);
@@ -214,11 +419,41 @@ export class MapEngine {
       const mesh = new THREE.Mesh(g.geometry, mat);
       mesh.name = `${tag}_layer_${g.layerId}`;
       mesh.frustumCulled = true;
-      // Deterministic render order matching GTA VI's layer stack
       mesh.renderOrder = g.layerId;
       this.scene.add(mesh);
       this.layerMeshes.get(g.layerId)?.push(mesh);
     }
+  }
+
+  private normalizeRings(rings: [number, number][][] | [number, number][]): [number, number][][] {
+    if (!Array.isArray(rings) || rings.length === 0) return [];
+    const first = rings[0] as unknown;
+    if (Array.isArray(first) && first.length >= 2 && typeof first[0] === 'number') {
+      return [rings as unknown as [number, number][]];
+    }
+    return rings as [number, number][][];
+  }
+
+  private buildRegionOutlines(regions: RegionsData): void {
+    for (const poly of regions.counties || []) {
+      const normRings = this.normalizeRings(poly.rings as unknown as [number, number][][] | [number, number][]);
+      for (const ring of normRings) {
+        if (ring.length < 3) continue;
+        const pts = ring.map(([x, z]) => new THREE.Vector3(x, 6, z));
+        const geo = new THREE.BufferGeometry().setFromPoints(pts);
+        const mat = new THREE.LineBasicMaterial({
+          color: 0x8b9ec9,
+          transparent: true,
+          opacity: 0.42,
+          depthTest: false,
+        });
+        const line = new THREE.LineLoop(geo, mat);
+        line.renderOrder = 20;
+        this.regionsGroup.add(line);
+        this.countyLines.push({ name: poly.name, poly, line, mat });
+      }
+    }
+    this.regionsGroup.visible = this.layerToggles.countyOutlines;
   }
 
   // ---- Public API ----
@@ -232,13 +467,16 @@ export class MapEngine {
     for (let i = 0; i < 80; i++) {
       this.sharedPalette[i].copy(nextPal[i]);
     }
-    this.scene.background = new THREE.Color(theme.fogColor);
+    this.scene.background = rawColor(theme.fogColorRgba);
+    (this.outlinePostMaterial.uniforms as OutlinePostUniforms).uIsDay.value = isDay ? 1.0 : 0.0;
+
     for (const mat of this.layerMaterials.values()) {
       const u = mat.uniforms as LayerShaderUniforms;
-      u.uFogColor.value.set(theme.fogColor);
-      u.uFogTint.value.set(theme.fogTint);
+      u.uFogColor.value.copy(rawColor(theme.fogColorRgba));
+      u.uFogTint.value.copy(rawColor(theme.fogTintRgba));
       u.uIsDay.value = isDay ? 1.0 : 0.0;
     }
+    this.updateInteriorPalette();
   }
 
   setLayerToggles(next: LayerToggleState): void {
@@ -246,6 +484,9 @@ export class MapEngine {
     for (const mat of this.layerMaterials.values()) {
       mat.wireframe = next.wireframe;
     }
+    this.interiorMaterial.wireframe = next.wireframe;
+    this.regionsGroup.visible = next.countyOutlines;
+    this.updateInteriorVisibility();
   }
 
   setPerspective3D(enabled: boolean): void {
@@ -284,6 +525,88 @@ export class MapEngine {
     }
   }
 
+  setPois(pois: MapPoi[]): void {
+    this.pois = pois;
+  }
+
+  setActiveFloor(floor: number): void {
+    this.activeFloor = THREE.MathUtils.clamp(Math.round(floor), -1, 14);
+    this.updateInteriorVisibility();
+  }
+
+  getActiveFloor(): number {
+    return this.activeFloor;
+  }
+
+  addCustomMarker(pos: [number, number, number]): void {
+    this.customMarkers = [...this.customMarkers, pos];
+    this.rebuildCustomMarkers();
+    this.callbacks.onCustomMarkersChange?.(this.customMarkers);
+  }
+
+  clearCustomMarkers(): void {
+    this.customMarkers = [];
+    this.rebuildCustomMarkers();
+    this.callbacks.onCustomMarkersChange?.(this.customMarkers);
+  }
+
+  toggleCustomMarkerAtHover(): void {
+    const targetPos = this.hoveredPoi ? this.hoveredPoi.pos : this.hasHoverPos ? this.lastHoverWorld : [this.target.x, 0, this.target.z] as [number, number, number];
+    const snapDist = Math.max(this.distance * 0.018, 25);
+    const idx = this.customMarkers.findIndex(
+      (m) => Math.hypot(m[0] - targetPos[0], m[2] - targetPos[2]) < snapDist
+    );
+    if (idx >= 0) {
+      this.customMarkers = this.customMarkers.filter((_, i) => i !== idx);
+    } else {
+      this.customMarkers = [...this.customMarkers, [targetPos[0], targetPos[1], targetPos[2]]];
+    }
+    this.rebuildCustomMarkers();
+    this.callbacks.onCustomMarkersChange?.(this.customMarkers);
+  }
+
+  private rebuildCustomMarkers(): void {
+    while (this.markersGroup.children.length > 0) {
+      const ch = this.markersGroup.children.pop()!;
+      ch.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        }
+      });
+    }
+
+    for (const pos of this.customMarkers) {
+      const g = new THREE.Group();
+      const ringGeo = new THREE.RingGeometry(10, 17, 28);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xfd8ab4,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.position.set(pos[0], Math.max(pos[1], 3) + 2, pos[2]);
+      g.add(ring);
+
+      const pinGeo = new THREE.CylinderGeometry(2.5, 6, 56, 12);
+      const pinMat = new THREE.MeshBasicMaterial({
+        color: 0xfd8ab4,
+        transparent: true,
+        opacity: 0.85,
+        depthTest: false,
+      });
+      const pin = new THREE.Mesh(pinGeo, pinMat);
+      pin.position.set(pos[0], Math.max(pos[1], 3) + 30, pos[2]);
+      g.add(pin);
+
+      this.markersGroup.add(g);
+    }
+  }
+
   resetNorth(): void {
     this.flyAnim = null;
     this.desiredBearing = 0;
@@ -291,18 +614,21 @@ export class MapEngine {
 
   zoomBy(factor: number): void {
     this.flyAnim = null;
-    this.desiredDistance = THREE.MathUtils.clamp(this.desiredDistance * factor, 180, 26000);
+    const minD = this.getMinDistanceForTarget(this.desiredTarget.x, this.desiredTarget.z);
+    this.desiredDistance = THREE.MathUtils.clamp(this.desiredDistance * factor, minD, MAX_DISTANCE);
     if (this.perspective3D && this.autoTilt) {
       this.desiredPitch = this.computeAutoPitch(this.desiredDistance);
     }
   }
 
-  flyTo(x: number, z: number, dist = 1600, pitch?: number, bearing?: number, durationMs = 950): void {
+  flyTo(x: number, z: number, dist = 3400, pitch?: number, bearing?: number, durationMs = 950): void {
+    const minD = this.getMinDistanceForTarget(x, z);
+    const clampedDist = THREE.MathUtils.clamp(dist, minD, MAX_DISTANCE);
     const targetPitch =
       pitch !== undefined
         ? pitch
         : this.perspective3D
-          ? this.computeAutoPitch(dist)
+          ? this.computeAutoPitch(clampedDist)
           : 0.001;
     this.flyAnim = {
       startTime: performance.now(),
@@ -310,7 +636,7 @@ export class MapEngine {
       fromTarget: this.target.clone(),
       toTarget: new THREE.Vector3(x, 0, z),
       fromDist: this.distance,
-      toDist: THREE.MathUtils.clamp(dist, 220, 24000),
+      toDist: clampedDist,
       fromPitch: this.pitch,
       toPitch: targetPitch,
       fromBearing: this.bearing,
@@ -335,6 +661,11 @@ export class MapEngine {
     }
   }
 
+  setGpsDestination(worldPos: [number, number, number]): void {
+    const start: [number, number, number] = this.gpsStart || [this.target.x, 0, this.target.z];
+    this.setGpsRouteEndpoints(start, worldPos);
+  }
+
   setGpsRouteEndpoints(start: [number, number, number], end: [number, number, number]): void {
     this.gpsStart = start;
     this.gpsEnd = end;
@@ -354,26 +685,43 @@ export class MapEngine {
   private rebuildGpsVisuals(): void {
     while (this.gpsGroup.children.length > 0) {
       const ch = this.gpsGroup.children.pop()!;
-      if (ch instanceof THREE.Mesh) {
-        ch.geometry.dispose();
-        if (Array.isArray(ch.material)) ch.material.forEach((m) => m.dispose());
-        else ch.material.dispose();
-      }
+      ch.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        }
+      });
     }
     this.routeMaterial = null;
+    this.waypointPulseRing = null;
 
-    const addBeacon = (pos: [number, number, number], colorHex: number) => {
+    const addBeacon = (pos: [number, number, number], colorHex: number, isDestination: boolean) => {
       const group = new THREE.Group();
       const ringGeo = new THREE.RingGeometry(12, 22, 32);
       ringGeo.rotateX(-Math.PI / 2);
-      const ringMat = new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.95 });
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+      });
       const ring = new THREE.Mesh(ringGeo, ringMat);
       ring.position.set(pos[0], Math.max(pos[1], 4) + 3, pos[2]);
       ring.renderOrder = 30;
       group.add(ring);
+      if (isDestination) {
+        this.waypointPulseRing = ring;
+      }
 
       const pillarGeo = new THREE.CylinderGeometry(3.5, 8, 90, 16);
-      const pillarMat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.72 });
+      const pillarMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.72,
+        depthTest: false,
+      });
       const pillar = new THREE.Mesh(pillarGeo, pillarMat);
       pillar.position.set(pos[0], Math.max(pos[1], 4) + 48, pos[2]);
       pillar.renderOrder = 30;
@@ -382,21 +730,21 @@ export class MapEngine {
       this.gpsGroup.add(group);
     };
 
-    if (this.gpsStart) addBeacon(this.gpsStart, 0x22e3c8); // Vice Mint start
-    if (this.gpsEnd) addBeacon(this.gpsEnd, 0xff4fa3);     // Vice Neon Pink destination
+    if (this.gpsStart) addBeacon(this.gpsStart, 0x22e8cd, !this.gpsEnd);
+    if (this.gpsEnd) addBeacon(this.gpsEnd, 0x22e8cd, true);
 
     if (this.currentRoute && this.currentRoute.points.length >= 2) {
       const pts = this.currentRoute.points.map((p) => new THREE.Vector3(p[0], p[1] + 2.5, p[2]));
       const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.25);
       const segments = Math.min(Math.max(pts.length * 2, 64), 2400);
-      const radius = THREE.MathUtils.clamp(this.distance * 0.0022, 4.5, 16);
+      const radius = THREE.MathUtils.clamp(this.distance * 0.0012, 4.5, 16);
       const tubeGeo = new THREE.TubeGeometry(curve, segments, radius, 6, false);
 
       this.routeMaterial = new THREE.ShaderMaterial({
         uniforms: {
           uTime: { value: 0 },
-          uColorA: { value: new THREE.Color('#ff4fa3') },
-          uColorB: { value: new THREE.Color('#ffd166') },
+          uColorA: { value: new THREE.Color('#22e8cd') },
+          uColorB: { value: new THREE.Color('#26f7db') },
         },
         vertexShader: /* glsl */ `
           varying vec2 vUv;
@@ -413,7 +761,7 @@ export class MapEngine {
           varying vec2 vUv;
           void main() {
             float pulse = 0.5 + 0.5 * sin(vUv.x * 80.0 - uTime * 6.0);
-            vec3 col = mix(uColorA, uColorB, pulse * 0.65);
+            vec3 col = mix(uColorA, uColorB, pulse * 0.55);
             gl_FragColor = vec4(col, 0.96);
           }
         `,
@@ -424,21 +772,72 @@ export class MapEngine {
       const tube = new THREE.Mesh(tubeGeo, this.routeMaterial);
       tube.renderOrder = 28;
       this.gpsGroup.add(tube);
+
+      // Dashed off-road dots from start/end pins to nearest road node
+      this.addOffroadDots(this.gpsStart, this.currentRoute.points[0]);
+      this.addOffroadDots(this.gpsEnd, this.currentRoute.points[this.currentRoute.points.length - 1]);
     }
+  }
+
+  private addOffroadDots(pin: [number, number, number] | null, roadNode: [number, number, number]): void {
+    if (!pin) return;
+    const dx = roadNode[0] - pin[0];
+    const dz = roadNode[2] - pin[2];
+    const dist = Math.hypot(dx, dz);
+    if (dist < 10) return;
+
+    const step = 12;
+    const count = Math.min(Math.floor(dist / step), 120);
+    if (count < 2) return;
+
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const t = (i + 0.5) / count;
+      positions[i * 3] = pin[0] + dx * t;
+      positions[i * 3 + 1] = THREE.MathUtils.lerp(pin[1], roadNode[1], t) + 3.0;
+      positions[i * 3 + 2] = pin[2] + dz * t;
+    }
+
+    const dotGeo = new THREE.BufferGeometry();
+    dotGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const dotMat = new THREE.PointsMaterial({
+      color: 0x22e8cd,
+      size: 6,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+    });
+    const dots = new THREE.Points(dotGeo, dotMat);
+    dots.renderOrder = 29;
+    this.gpsGroup.add(dots);
   }
 
   // ---- Internal helpers ----
 
+  private getMinDistanceForTarget(x: number, z: number): number {
+    const d = Math.hypot(x - KALAGA_CENTER_X, z - KALAGA_CENTER_Z);
+    if (d >= KALAGA_OUTER_R) return MIN_DISTANCE;
+    const t = THREE.MathUtils.clamp((KALAGA_OUTER_R - d) / (KALAGA_OUTER_R - KALAGA_INNER_R), 0, 1);
+    return THREE.MathUtils.lerp(MIN_DISTANCE, KALAGA_MIN_DIST, t * t * (3 - 2 * t));
+  }
+
+  private computeNormalizedZoom(dist: number): number {
+    const logMin = Math.log(MIN_DISTANCE);
+    const logMax = Math.log(MAX_DISTANCE);
+    return THREE.MathUtils.clamp((logMax - Math.log(Math.max(dist, MIN_DISTANCE))) / (logMax - logMin), 0, 1);
+  }
+
   private computeAutoPitch(dist: number): number {
-    // Signature GTA VI map curve: top-down at state altitude, smooth 3D tilt when zooming in!
-    const t = THREE.MathUtils.clamp(1.0 - (dist - 550) / 13500, 0, 1);
-    const smooth = t * t * (3 - 2 * t);
-    return THREE.MathUtils.lerp(0.14, 0.94, smooth);
+    const zNorm = this.computeNormalizedZoom(dist);
+    const rawT = THREE.MathUtils.clamp((zNorm - ZOOM_TILT_START) / (ZOOM_TILT_END - ZOOM_TILT_START), 0, 1);
+    const smooth = rawT * rawT * (3 - 2 * rawT);
+    return THREE.MathUtils.lerp(0.06, INITIAL_TILT_RAD, smooth);
   }
 
   private computeZoomFactor(dist: number): number {
-    // Maps camera distance (26000m .. 250m) to GTA VI's PSO zoom scale (~0.01 .. 0.35)
-    return THREE.MathUtils.clamp(210.0 / Math.max(dist, 220), 0.008, 0.45);
+    const t = this.computeNormalizedZoom(dist);
+    return THREE.MathUtils.lerp(0.04, 1.2, t);
   }
 
   private updateLayerLODs(zoomFactor: number, dt: number): void {
@@ -451,29 +850,28 @@ export class MapEngine {
     };
 
     const t = this.layerToggles;
-    // Per-layer zoom opacity matching data.rpf@1c2fb000 thresholds
     const opacities: Record<number, number> = {
       0: t.water ? 1.0 : 0.0,
       1: t.water ? 1.0 : 0.0,
-      2: t.water ? smoothStep(0.025, 0.055, zoomFactor) : 0.0,
+      2: t.water ? smoothStep(0.14, 0.28, zoomFactor) : 0.0,
       3: t.terrain ? 1.0 : 0.0,
-      4: t.terrain && t.lanesAndDetail ? smoothStep(0.06, 0.12, zoomFactor) : 0.0,
+      4: t.terrain && t.lanesAndDetail ? smoothStep(0.45, 0.65, zoomFactor) : 0.0,
       5: t.highways ? 1.0 : 0.0,
-      6: t.highways ? smoothStep(0.012, 0.030, zoomFactor) : 0.0,
-      7: t.localRoads ? smoothStep(0.028, 0.062, zoomFactor) : 0.0,
-      8: t.lanesAndDetail ? smoothStep(0.085, 0.145, zoomFactor) : 0.0,
-      9: t.highways ? smoothStep(0.020, 0.045, zoomFactor) : 0.0,
-      10: t.highways ? smoothStep(0.015, 0.038, zoomFactor) : 0.0,
-      11: t.localRoads ? smoothStep(0.022, 0.050, zoomFactor) : 0.0,
-      12: t.localRoads ? smoothStep(0.040, 0.080, zoomFactor) : 0.0,
-      13: t.buildings ? smoothStep(0.015, 0.038, zoomFactor) : 0.0,
-      14: t.hdBuildings ? smoothStep(0.048, 0.095, zoomFactor) : 0.0,
-      15: t.buildings ? smoothStep(0.045, 0.085, zoomFactor) : 0.0,
-      16: t.reflections ? smoothStep(0.035, 0.075, zoomFactor) : 0.0,
+      6: t.highways ? smoothStep(0.08, 0.22, zoomFactor) : 0.0,
+      7: t.localRoads ? smoothStep(0.24, 0.42, zoomFactor) : 0.0,
+      8: t.lanesAndDetail ? smoothStep(0.58, 0.80, zoomFactor) : 0.0,
+      9: t.highways ? smoothStep(0.16, 0.34, zoomFactor) : 0.0,
+      10: t.highways ? smoothStep(0.12, 0.28, zoomFactor) : 0.0,
+      11: t.localRoads ? smoothStep(0.20, 0.38, zoomFactor) : 0.0,
+      12: t.localRoads ? smoothStep(0.32, 0.52, zoomFactor) : 0.0,
+      13: t.buildings ? smoothStep(0.12, 0.30, zoomFactor) : 0.0,
+      14: t.hdBuildings ? smoothStep(0.42, 0.62, zoomFactor) : 0.0,
+      15: t.buildings ? smoothStep(0.35, 0.55, zoomFactor) : 0.0,
+      16: t.reflections ? smoothStep(0.28, 0.48, zoomFactor) : 0.0,
     };
 
-    const fogStart = Math.max(this.distance * 1.65, 6000);
-    const fogEnd = Math.max(this.distance * 4.4, 24000);
+    const fogStart = Math.max(this.distance * 1.65, 11000);
+    const fogEnd = Math.max(this.distance * 4.4, 42000);
 
     for (const [layerId, mat] of this.layerMaterials.entries()) {
       const op = opacities[layerId] ?? 1.0;
@@ -490,38 +888,45 @@ export class MapEngine {
         }
       }
     }
+
+    const intU = this.interiorMaterial.uniforms as InteriorShaderUniforms;
+    intU.uHeightScale.value = this.heightScale;
+    intU.uOpacity.value = t.interiors ? smoothStep(4400, 3200, this.distance) : 0.0;
   }
 
   private updateSectorStreaming(force = false): void {
-    if (!this.manifest) return;
     const now = performance.now();
     if (!force && now - this.lastStreamCheck < 250) return;
     this.lastStreamCheck = now;
 
-    // Stream detail sectors whenever zoomed in below 10,500m (or preload Vice City core on startup)
-    const radius = Math.min(Math.max(this.distance * 1.45, 2800), 9500);
-    const r2 = radius * radius;
-    const candidates: { sector: SectorInfo; d2: number }[] = [];
+    if (this.manifest) {
+      const radius = Math.min(Math.max(this.distance * 0.9, 2800), 9500);
+      const r2 = radius * radius;
+      const candidates: { sector: SectorInfo; d2: number }[] = [];
 
-    for (const s of this.manifest.sectors) {
-      if (this.loadedSectors.has(s.file) || this.pendingSectors.has(s.file)) continue;
-      const cx = 0.5 * (s.bboxMin[0] + s.bboxMax[0]);
-      const cz = 0.5 * (s.bboxMin[2] + s.bboxMax[2]);
-      const dx = cx - this.target.x;
-      const dz = cz - this.target.z;
-      const d2 = dx * dx + dz * dz;
-      if (d2 <= r2) {
-        candidates.push({ sector: s, d2 });
+      for (const s of this.manifest.sectors) {
+        if (this.loadedSectors.has(s.file) || this.pendingSectors.has(s.file)) continue;
+        const cx = 0.5 * (s.bboxMin[0] + s.bboxMax[0]);
+        const cz = 0.5 * (s.bboxMin[2] + s.bboxMax[2]);
+        const dx = cx - this.target.x;
+        const dz = cz - this.target.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 <= r2) {
+          candidates.push({ sector: s, d2 });
+        }
+      }
+
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => a.d2 - b.d2);
+        for (const c of candidates) {
+          this.pendingSectors.add(c.sector.file);
+          this.sectorQueue.push(c.sector);
+        }
+        this.pumpSectorQueue();
       }
     }
 
-    if (candidates.length === 0) return;
-    candidates.sort((a, b) => a.d2 - b.d2);
-    for (const c of candidates) {
-      this.pendingSectors.add(c.sector.file);
-      this.sectorQueue.push(c.sector);
-    }
-    this.pumpSectorQueue();
+    this.updateInteriorStreaming();
   }
 
   private pumpSectorQueue(): void {
@@ -543,6 +948,80 @@ export class MapEngine {
           this.activeFetches--;
           if (!this.disposed) this.pumpSectorQueue();
         });
+    }
+  }
+
+  private updateInteriorStreaming(): void {
+    if (!this.interiorsManifest || !this.layerToggles.interiors || this.distance > 4200) {
+      this.updateNearbyFloors();
+      return;
+    }
+
+    const r2 = 2800 * 2800;
+    for (const s of this.interiorsManifest.sectors) {
+      if (this.loadedInteriorSectors.has(s.file) || this.pendingInteriorSectors.has(s.file)) continue;
+      const cx = 0.5 * (s.bboxMin[0] + s.bboxMax[0]);
+      const cz = 0.5 * (s.bboxMin[2] + s.bboxMax[2]);
+      const dx = cx - this.target.x;
+      const dz = cz - this.target.z;
+      if (dx * dx + dz * dz <= r2) {
+        this.pendingInteriorSectors.add(s.file);
+        fetchLmap(`/data/${s.file}`)
+          .then((groups) => {
+            if (this.disposed) return;
+            for (const g of groups) {
+              const floor = g.layerId >= 90 ? g.layerId - 102 : g.layerId;
+              const mesh = new THREE.Mesh(g.geometry, this.interiorMaterial);
+              mesh.name = `int_${s.sx}_${s.sz}_f${floor}`;
+              mesh.frustumCulled = true;
+              mesh.renderOrder = 17;
+              this.scene.add(mesh);
+              this.interiorSectorMeshes.push({ sector: s, floor, mesh });
+            }
+            this.loadedInteriorSectors.add(s.file);
+            this.pendingInteriorSectors.delete(s.file);
+            this.updateInteriorVisibility();
+            this.updateNearbyFloors();
+          })
+          .catch(() => {
+            this.pendingInteriorSectors.delete(s.file);
+          });
+      }
+    }
+    this.updateNearbyFloors();
+  }
+
+  private updateInteriorVisibility(): void {
+    const show = this.layerToggles.interiors && this.distance < 4500;
+    for (const item of this.interiorSectorMeshes) {
+      item.mesh.visible = show && item.floor === this.activeFloor;
+    }
+  }
+
+  private updateNearbyFloors(): void {
+    if (!this.interiorsManifest || !this.layerToggles.interiors || this.distance > 4200) {
+      if (this.nearbyFloorsKey !== '') {
+        this.nearbyFloorsKey = '';
+        this.callbacks.onNearbyFloorsChange?.([]);
+      }
+      return;
+    }
+    const r2 = 2200 * 2200;
+    const floorSet = new Set<number>();
+    for (const s of this.interiorsManifest.sectors) {
+      const cx = 0.5 * (s.bboxMin[0] + s.bboxMax[0]);
+      const cz = 0.5 * (s.bboxMin[2] + s.bboxMax[2]);
+      const dx = cx - this.target.x;
+      const dz = cz - this.target.z;
+      if (dx * dx + dz * dz <= r2) {
+        for (const f of s.floors) floorSet.add(f);
+      }
+    }
+    const floors = Array.from(floorSet).sort((a, b) => b - a);
+    const key = floors.join(',');
+    if (key !== this.nearbyFloorsKey) {
+      this.nearbyFloorsKey = key;
+      this.callbacks.onNearbyFloorsChange?.(floors);
     }
   }
 
@@ -572,12 +1051,10 @@ export class MapEngine {
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const elapsed = this.clock.elapsedTime;
 
-    // Keyboard smooth panning & rotation
     this.applyKeyboardControls(dt);
 
     if (this.flyAnim) {
       const p = Math.min((performance.now() - this.flyAnim.startTime) / this.flyAnim.duration, 1);
-      // Quintic ease-out
       const ease = 1 - Math.pow(1 - p, 4);
       this.target.lerpVectors(this.flyAnim.fromTarget, this.flyAnim.toTarget, ease);
       this.desiredTarget.copy(this.target);
@@ -604,7 +1081,7 @@ export class MapEngine {
 
     this.updateCameraPosition();
 
-    // Update water & GPS route animation timers
+    // Update water, GPS route, and 800ms waypoint pulse
     for (const lid of [0, 1, 2]) {
       const m = this.layerMaterials.get(lid);
       if (m) (m.uniforms as LayerShaderUniforms).uTime.value = elapsed;
@@ -612,16 +1089,39 @@ export class MapEngine {
     if (this.routeMaterial) {
       this.routeMaterial.uniforms.uTime.value = elapsed;
     }
+    if (this.waypointPulseRing) {
+      const pulse800 = 0.5 + 0.5 * Math.sin((elapsed * 1000 / 800) * Math.PI * 2);
+      const s = 0.9 + 0.45 * pulse800;
+      this.waypointPulseRing.scale.set(s, 1, s);
+      (this.waypointPulseRing.material as THREE.MeshBasicMaterial).opacity = 0.55 + 0.45 * (1 - pulse800);
+    }
+
+    // Scale 3D cursor reticle with distance
+    if (this.reticleGroup.visible) {
+      const rs = THREE.MathUtils.clamp(this.distance * 0.0022, 0.8, 30);
+      this.reticleGroup.scale.set(rs, 1, rs);
+    }
 
     const zoomFactor = this.computeZoomFactor(this.distance);
     this.updateLayerLODs(zoomFactor, dt);
     this.updateSectorStreaming();
 
+    // Pass 1: Render 3D world + interiors into MRT G-Buffer (Color + Meta + Depth)
+    this.renderer.setRenderTarget(this.mrtTarget);
+    this.renderer.clear(true, true, false);
     this.renderer.render(this.scene, this.camera);
+
+    // Pass 2: Composite MRT through PS_OutlinesRender to screen, then render overlays cleanly
+    this.renderer.setRenderTarget(null);
+    this.renderer.clear(true, true, false);
+    this.renderer.render(this.postScene, this.postCamera);
+    this.renderer.clearDepth();
+    this.renderer.render(this.overlayScene, this.camera);
 
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     this.callbacks.onFrameLabels?.(this.camera, w, h, zoomFactor);
+    this.callbacks.onFrameBlips?.(this.camera, w, h, zoomFactor);
     this.callbacks.onCameraMove?.({
       targetX: this.target.x,
       targetZ: this.target.z,
@@ -634,7 +1134,7 @@ export class MapEngine {
 
   private applyKeyboardControls(dt: number): void {
     if (this.keysPressed.size === 0) return;
-    const panSpeed = this.distance * 0.95 * dt;
+    const panSpeed = this.distance * 0.55 * dt;
     const forward = new THREE.Vector3(-Math.sin(this.bearing), 0, -Math.cos(this.bearing));
     const right = new THREE.Vector3(Math.cos(this.bearing), 0, -Math.sin(this.bearing));
 
@@ -677,6 +1177,72 @@ export class MapEngine {
     return this.raycaster.ray.intersectPlane(this.groundPlane, out);
   }
 
+  private findSnappedPoi(clientX: number, clientY: number): MapPoi | null {
+    if (!this.layerToggles.blips || this.pois.length === 0) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    const w = rect.width;
+    const h = rect.height;
+    const v = new THREE.Vector3();
+
+    let bestPoi: MapPoi | null = null;
+    let bestDistSq = POI_SNAP_RADIUS_PX * POI_SNAP_RADIUS_PX;
+
+    for (let i = 0; i < this.pois.length; i++) {
+      const poi = this.pois[i];
+      v.set(poi.pos[0], poi.pos[1], poi.pos[2]).project(this.camera);
+      if (v.z > 1 || v.z < -1) continue;
+      const sx = (v.x * 0.5 + 0.5) * w;
+      const sy = (-v.y * 0.5 + 0.5) * h;
+      const dx = sx - px;
+      const dy = sy - py;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        bestPoi = poi;
+      }
+    }
+    return bestPoi;
+  }
+
+  private findCountyAt(x: number, z: number): string | null {
+    if (!this.regions?.counties) return null;
+    for (const c of this.regions.counties) {
+      const [minX, minZ, maxX, maxZ] = c.bbox;
+      if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
+      if (this.pointInRings(x, z, c.rings)) return c.name;
+    }
+    return null;
+  }
+
+  private pointInRings(x: number, z: number, rings: [number, number][][] | [number, number][]): boolean {
+    const normRings = this.normalizeRings(rings);
+    let inside = false;
+    for (const ring of normRings) {
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const xi = ring[i][0];
+        const zi = ring[i][1];
+        const xj = ring[j][0];
+        const zj = ring[j][1];
+        if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-9) + xi) {
+          inside = !inside;
+        }
+      }
+    }
+    return inside;
+  }
+
+  private updateCountyHighlight(name: string | null): void {
+    if (name === this.hoveredCounty) return;
+    this.hoveredCounty = name;
+    for (const item of this.countyLines) {
+      const isHovered = item.name === name;
+      item.mat.color.setHex(isHovered ? 0xfd8ab4 : 0x8b9ec9);
+      item.mat.opacity = isHovered ? 0.9 : 0.42;
+    }
+  }
+
   private bindEvents(): void {
     const dom = this.renderer.domElement;
 
@@ -705,7 +1271,24 @@ export class MapEngine {
   private onPointerMove = (e: PointerEvent): void => {
     if (!this.isDragging) {
       const hit = this.raycastGround(e.clientX, e.clientY);
+      const snappedPoi = this.findSnappedPoi(e.clientX, e.clientY);
+
+      if (snappedPoi !== this.hoveredPoi) {
+        this.hoveredPoi = snappedPoi;
+        this.callbacks.onHoveredPoiChange?.(snappedPoi);
+      }
+
       if (hit) {
+        this.hasHoverPos = true;
+        this.lastHoverWorld = [hit.x, hit.y, hit.z];
+        const reticlePos = snappedPoi ? snappedPoi.pos : this.lastHoverWorld;
+        this.reticleGroup.position.set(reticlePos[0], Math.max(reticlePos[1], 3) + 2, reticlePos[2]);
+        this.reticleGroup.visible = this.perspective3D;
+        this.reticleOuterMat.color.setHex(snappedPoi ? 0x22e8cd : 0xfd8ab4);
+
+        const county = this.findCountyAt(hit.x, hit.z);
+        this.updateCountyHighlight(county);
+
         let nearestLabel: string | undefined;
         let bestD2 = 1800 * 1800;
         for (const l of this.labels) {
@@ -721,6 +1304,8 @@ export class MapEngine {
           worldPos: [hit.x, hit.y, hit.z],
           ragePos: [hit.x, -hit.z, hit.y],
           nearestLabel,
+          hoveredPoi: snappedPoi,
+          hoveredCounty: county,
         });
       }
       return;
@@ -734,11 +1319,10 @@ export class MapEngine {
     if (isRotate) {
       this.desiredBearing -= dx * 0.0055;
       if (this.perspective3D) {
-        this.desiredPitch = THREE.MathUtils.clamp(this.desiredPitch - dy * 0.0045, 0.04, 1.15);
+        this.desiredPitch = THREE.MathUtils.clamp(this.desiredPitch - dy * 0.0045, 0.02, MAX_TILT_RAD);
       }
     } else {
-      // Scale pan precisely with camera distance & aspect
-      const scale = (this.distance * 0.00145) / Math.max(Math.cos(this.pitch), 0.38);
+      const scale = (this.distance * 0.00068) / Math.max(Math.cos(this.pitch), 0.35);
       const cosB = Math.cos(this.bearing);
       const sinB = Math.sin(this.bearing);
       this.desiredTarget.x -= (dx * cosB + dy * sinB) * scale;
@@ -753,7 +1337,9 @@ export class MapEngine {
     if (moved < 5 && this.dragButton === 0) {
       const hit = this.raycastGround(e.clientX, e.clientY);
       if (hit) {
-        const pt: [number, number, number] = [hit.x, hit.y, hit.z];
+        const pt: [number, number, number] = this.hoveredPoi
+          ? this.hoveredPoi.pos
+          : [hit.x, hit.y, hit.z];
         this.callbacks.onMapClick?.(pt, e.shiftKey);
       }
     }
@@ -766,12 +1352,12 @@ export class MapEngine {
 
     const beforeHit = this.raycastGround(e.clientX, e.clientY);
     const zoomFactor = Math.exp(e.deltaY * 0.00125);
-    const nextDist = THREE.MathUtils.clamp(this.desiredDistance * zoomFactor, 180, 26000);
+    const minD = this.getMinDistanceForTarget(this.desiredTarget.x, this.desiredTarget.z);
+    const nextDist = THREE.MathUtils.clamp(this.desiredDistance * zoomFactor, minD, MAX_DISTANCE);
     const ratio = nextDist / this.desiredDistance;
     this.desiredDistance = nextDist;
 
     if (beforeHit && ratio !== 1) {
-      // Zoom smoothly toward cursor point on ground plane
       this.desiredTarget.x = beforeHit.x + (this.desiredTarget.x - beforeHit.x) * ratio;
       this.desiredTarget.z = beforeHit.z + (this.desiredTarget.z - beforeHit.z) * ratio;
     }
@@ -793,9 +1379,15 @@ export class MapEngine {
   private onResize = (): void => {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
+    const dpr = Math.min(window.devicePixelRatio, 2);
+    const rw = Math.max(1, Math.floor(w * dpr));
+    const rh = Math.max(1, Math.floor(h * dpr));
+
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.mrtTarget.setSize(rw, rh);
+    setOutlineTargetSize(this.outlinePostMaterial, rw, rh);
   };
 
   private parseHashCamera(): void {
@@ -812,11 +1404,12 @@ export class MapEngine {
       this.desiredTarget.set(x, 0, z);
     }
     if (!Number.isNaN(d)) {
-      this.distance = THREE.MathUtils.clamp(d, 180, 26000);
+      const minD = this.getMinDistanceForTarget(this.target.x, this.target.z);
+      this.distance = THREE.MathUtils.clamp(d, minD, MAX_DISTANCE);
       this.desiredDistance = this.distance;
     }
     if (!Number.isNaN(p)) {
-      this.pitch = THREE.MathUtils.clamp(p, 0.001, 1.15);
+      this.pitch = THREE.MathUtils.clamp(p, 0.001, MAX_TILT_RAD);
       this.desiredPitch = this.pitch;
     }
     if (!Number.isNaN(b)) {
@@ -842,6 +1435,13 @@ export class MapEngine {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+
+    this.mrtTarget.dispose();
+    this.outlinePostMaterial.dispose();
+    this.interiorMaterial.dispose();
+    for (const mat of this.layerMaterials.values()) {
+      mat.dispose();
+    }
     this.renderer.dispose();
     if (dom.parentElement === this.container) {
       this.container.removeChild(dom);

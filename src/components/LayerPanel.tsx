@@ -24,6 +24,9 @@ const LAYER_ITEMS: { key: keyof LayerToggleState; label: string; badge: string }
   { key: 'buildings', label: '3D City Skyline', badge: 'buildings_std' },
   { key: 'hdBuildings', label: 'HD Hero Buildings', badge: 'buildings_ind' },
   { key: 'reflections', label: 'Water Reflections', badge: '3d01_refl' },
+  { key: 'countyOutlines', label: 'County Borders', badge: '5 counties' },
+  { key: 'interiors', label: 'Interior Floorplans', badge: 'multi-floor' },
+  { key: 'blips', label: 'POI Map Blips', badge: 'textures.rpf' },
   { key: 'labels', label: 'Region & POI Labels', badge: '136 GXT2' },
   { key: 'wireframe', label: 'Mesh Wireframe', badge: 'debug' },
 ];
@@ -55,17 +58,17 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({
 
   return (
     <div
-      className="glass-panel atlas-scroll"
+      className="gta-area-pill atlas-scroll"
       style={{
         position: 'fixed',
-        top: 68,
+        top: 66,
         right: 16,
-        width: 300,
+        width: 310,
         maxHeight: 'calc(100vh - 150px)',
         overflowY: 'auto',
         borderRadius: 16,
         padding: 16,
-        zIndex: 30,
+        zIndex: 35,
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>

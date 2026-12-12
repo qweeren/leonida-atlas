@@ -17,6 +17,9 @@ def main() -> None:
     run_step("extract_labels.py")
     run_step("pack_tiles.py")
     run_step("extract_roads.py")
+    run_step("extract_regions.py")
+    run_step("extract_blips.py")
+    run_step("extract_interiors.py")
     print("\n[extract_all] Complete! Start the app with `npm run dev`.")
 
 
