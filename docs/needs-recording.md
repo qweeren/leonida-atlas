@@ -53,3 +53,21 @@ What each element in the captures comes from, and what's built:
   Confirmed by F6 runs 4296-4298 (Pay 'n' Spray card: "lower **recognition**", both #e6e6e6).
   The same card draws `~BLIP_STYLE_*~` tags as inline blip icons; no POI description we show
   uses one yet, so that isn't built.
+
+### Tooltip card info row and footer (F6 run 3243, Rideout Customs; run 4296, Pay 'n' Spray)
+
+Layout is known (`map_scripted/controls/tooltip_card.xml`): the info row is an `info_additional`
+item in `SP_Additional_Items` (64u icon + `MENU_TEXT_NEUTRAL_ENABLED` text); the footer is an
+`info_label_banner` item in `SP_Info_Labels` (label left, value right,
+`TOOLTIP_INFO_ITEM_TEXT_NEUTRAL_ENABLED`, 3u `DIVIDER_LIGHT` under it). Strings found:
+`c03bf001` "~BLIP_STYLE_STORE_OFFER~ Ultimate Edition exclusive", `8262ce43` "~1b~ No vehicle to
+sell", `be29273d` "Specialty", and the specialty values (Donks, Lowriders, Tuner, Barber, ...),
+which are all in script `002a66000.rsc`'s label table.
+
+**Not built: no store-to-row link was found in data.** Searched for the label hashes (and Rideout's
+name, description and interior key) in: every script's label table, the exe, the PSOs of data.rpf,
+script.rpf, packs.rpf and pack/story000/story000.rpf (all 5348 indexed now), and the TOC-only files.
+Only the specialty script lists the specialty values; `Specialty` itself and the info-row strings
+appear nowhere, and the specialty script has no per-store records (no store name, interior key or
+position). Which store gets which row is decided in script code, so the next step would be decoding
+the script bytecode of `002a66000.rsc` and the map menu script.
