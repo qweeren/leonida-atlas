@@ -210,35 +210,52 @@ NAMED_SPRITES = {
 }
 
 
-def load_blip_legends(pso_path: Path, sprite_names: list[str], text: dict[int, str]) -> dict[str, str]:
-    """Blip styles (data.rpf@1c2b9000, table ef169b6900000102): sprite -> the legend name the
-    style gives it (e.g. blip_store_gun -> "Gun Store"), following each style's Parent."""
+# Blip groups (table d7fc2dbc39101102, names recovered by hash): "store_priority" styles
+# (gun, mod, clothes, tattoo, electronics) get the badge and stay icons further out.
+BLIP_GROUPS = ["store", "store_priority", "activity", "waypoint", "property"]
+BADGE_GROUPS = {"store_priority"}
+
+
+def load_blip_styles(pso_path: Path, sprite_names: list[str], text: dict[int, str]) -> dict[str, dict]:
+    """Blip styles (data.rpf@1c2b9000, table ef169b6900000102), per sprite, following Parent:
+    legend name, group, pip (dot) zoom range from table a89be9b0 (sprite blip_store_pip) and the
+    colour layers (dee924e6; flags 10 = primary, 08 = secondary) from the palette in 01c2a9000."""
+    objs = json.loads(pso_path.read_text(encoding="utf-8"))["objects"]
     spr = {joaat(n): n for n in sprite_names}
-    styles = {e["Key"]: e["Item"] for e in json.loads(pso_path.read_text(encoding="utf-8"))["objects"]["ef169b6900000102"]}
+    styles = {e["Key"]: e["Item"] for e in objs["ef169b6900000102"]}
+    pips = {e["Key"]: [round(e["Item"]["3fb06c40"], 3), round(e["Item"]["793a1f7c"], 3)] for e in objs["a89be9b000000107"]}
+    groups = {joaat(n): n for n in BLIP_GROUPS}
+    raw = (ROOT / "work" / "meta" / "toc_files" / "data" / "01c2a9000.pso").read_bytes()
+    palette = {struct.unpack_from("<I", raw, o)[0]: "#" + raw[o + 4:o + 7].hex() for o in range(0x40, 0x4F28, 20)}
 
-    def find(key: int, pick, depth: int = 0):
-        item = styles.get(key)
-        if not item or depth > 10:
-            return None
-        for comp in item["18526e8a"]:
-            got = pick(comp)
-            if got:
-                return got
-        return find(item["Parent"], pick, depth + 1)
+    def chain(key: int):
+        depth = 0
+        while key in styles and depth < 12:
+            yield styles[key]
+            key, depth = styles[key]["Parent"], depth + 1
 
-    def pick_sprite(c):
-        v = c.get("Value")
-        return spr.get(v) if isinstance(v, int) else None
-
-    def pick_text(c):
-        return next((text[v] for v in c.values() if isinstance(v, int) and v in text), None)
-
-    legends: dict[str, str] = {}
-    for key in styles:
-        sprite, legend = find(key, pick_sprite), find(key, pick_text)
-        if sprite and legend:
-            legends.setdefault(sprite, legend)
-    return legends
+    out: dict[str, dict] = {}
+    for key, item in styles.items():
+        sprite = next((spr[c["Value"]] for c in item["18526e8a"]
+                       if c.get("_struct") == "7c8747c8" and c.get("Value") in spr), None)
+        if not sprite or sprite in out:
+            continue
+        info = {"legend": "", "group": "", "pip": None, "primary": "", "secondary": ""}
+        for st in chain(key):
+            for c in st["18526e8a"]:
+                kind = c.get("_struct")
+                if not info["legend"]:
+                    info["legend"] = next((text[v] for v in c.values() if isinstance(v, int) and v in text), "")
+                if kind == "7d76defe" and not info["group"]:
+                    info["group"] = groups.get(c["Value"], "")
+                elif kind == "222638ac" and info["pip"] is None:
+                    info["pip"] = pips.get(c["c5b87091"])
+                elif kind == "dee924e6":
+                    slot = {"10": "primary", "08": "secondary"}.get(c["LayerFlags"])
+                    if slot and not info[slot]:
+                        info[slot] = palette.get(c["Value"], "")
+        out[sprite] = info
+    return out
 
 
 def load_interior_names(cfg: dict) -> list[tuple[str, str, list[float]]]:
@@ -464,16 +481,27 @@ def main() -> None:
 
     # Legend names and sprite files for every POI.
     sprite_names = [f.stem for f in raw_dir.glob("blip_*.png")]
-    legends = load_blip_legends(ROOT / "work" / "meta" / "pso" / "data" / "1c2b9000.json", sprite_names, gxt)
+    styles = load_blip_styles(ROOT / "work" / "meta" / "pso" / "data" / "1c2b9000.json", sprite_names, gxt)
     for p in pois:
         stem = p["sprite"][:-4]
         generic = INTERIOR_CODE_BLIPS.get(p["category"].upper(), ("",))[0]
-        p["legend"] = (legends.get(stem) or legends.get(stem.replace("blip_ambient_", "blip_"))
-                       or legends.get(stem.replace("blip_", "blip_ambient_", 1)) or legends.get(generic) or "")
+        info = next((styles[k] for k in (stem, stem.replace("blip_ambient_", "blip_"),
+                     stem.replace("blip_", "blip_ambient_", 1), generic) if k in styles), {})
+        p["legend"] = info.get("legend", "")
+        p["group"] = info.get("group", "")
+        p["badge"] = info.get("group") in BADGE_GROUPS
+        if info.get("pip"):
+            p["pip"] = info["pip"]
+        if info.get("primary"):
+            p["color"] = info["primary"]
+        if info.get("secondary"):
+            p["color2"] = info["secondary"]
         src = raw_dir / p["sprite"]
         if src.exists() and not (out_blips / p["sprite"]).exists():
             shutil.copy2(src, out_blips / p["sprite"])
             copied += 1
+    for extra in ("blip_store_pip", "blip_location_bg"):
+        shutil.copy2(raw_dir / f"{extra}.png", out_blips / f"{extra}.png")
     print(f"[blips] Added {added} named interiors; {sum(1 for p in pois if p['legend'])} POIs have a game legend.")
 
     # One entry per id (map_locations_poi lists some places twice).

@@ -139,6 +139,10 @@ export interface MapPoi {
   sprite: string;
   color: string;
   legend?: string;                   // the game's blip legend name, e.g. "Gun Store"
+  group?: string;                    // blip group: store, store_priority, activity, property
+  badge?: boolean;                   // drawn on the blip_location_bg badge (store_priority)
+  pip?: [number, number];            // normalized zoom: dot below [1], hidden below [0]
+  color2?: string;                   // secondary colour layer (badge glyph / icon edge)
   pos: [number, number, number];     // Three.js Y-up [x, y, z]
   ragePos: [number, number, number]; // RAGE Z-up [x, y, z]
 }

@@ -26,6 +26,7 @@ interface BlipsOverlayProps {
 const tmpVec = new THREE.Vector3();
 const VICE_CITY_POS: [number, number, number] = [-920, 0, -560];
 const SNAP_RADIUS_PX = 28;
+const DEFAULT_PIP: [number, number] = [0.1, 0.4];
 
 const BlipIcon: React.FC<{ sprite: string; color: string; size?: number }> = ({
   sprite,
@@ -74,6 +75,48 @@ const BlipIcon: React.FC<{ sprite: string; color: string; size?: number }> = ({
           display: 'inline-block',
         }}
       />
+    </>
+  );
+};
+
+const blipUrl = (sprite: string) => (sprite.endsWith('.png') ? `/data/blips/${sprite}` : `/data/blips/${sprite}.png`);
+
+// Texture tinted with a colour: white texels take the colour, black outline stays black.
+const tinted = (url: string, color: string, size: number): React.CSSProperties => ({
+  position: 'absolute',
+  width: size,
+  height: size,
+  backgroundColor: color,
+  backgroundImage: `url(${url})`,
+  backgroundSize: 'contain',
+  backgroundBlendMode: 'multiply',
+  WebkitMaskImage: `url(${url})`,
+  maskImage: `url(${url})`,
+  WebkitMaskSize: 'contain',
+  maskSize: 'contain',
+});
+
+// Map marker in the game's three states: icon (optionally on its badge), dot, hidden.
+const PoiMarker: React.FC<{ poi: MapPoi }> = ({ poi }) => {
+  const primary = poi.color || '#d9e6f9';
+  const secondary = poi.color2 || '#111111';
+  return (
+    <>
+      <span className="gta-blip-full">
+        {poi.badge ? (
+          <>
+            <span style={tinted('/data/blips/blip_location_bg.png', primary, 24)} />
+            <span style={{ position: 'relative', display: 'flex' }}>
+              <BlipIcon sprite={poi.sprite} color={secondary} size={15} />
+            </span>
+          </>
+        ) : (
+          <span style={{ display: 'flex', filter: `drop-shadow(0 0 1px ${secondary}) drop-shadow(0 0 1px ${secondary})` }}>
+            <BlipIcon sprite={poi.sprite} color={primary} size={20} />
+          </span>
+        )}
+      </span>
+      <span className="gta-blip-dot" style={tinted('/data/blips/blip_store_pip.png', primary, 10)} />
     </>
   );
 };
@@ -156,8 +199,9 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
           let bestSx = 0;
           let bestSy = 0;
 
-          // At wide state zoom, thin out dense blips slightly by stride so screen stays crisp
-          const stride = zoomFactor < 0.065 ? 3 : zoomFactor < 0.14 ? 2 : 1;
+          // The game's zoom bands per blip style: icon above pip[1], dot from pip[0] to pip[1],
+          // hidden below pip[0]. Styles without a band use the base style's (0.1, 0.4).
+          const zoomNorm = (zoomFactor - 0.04) / 1.16;
 
           for (let i = 0; i < filteredPois.length; i++) {
             const el = itemRefs.current[i];
@@ -166,13 +210,16 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
 
             const poi = filteredPois[i];
             const isSelected = selectedPoiId === poi.id;
+            const [hideBelow, dotBelow] = poi.pip ?? DEFAULT_PIP;
+            const mode = isSelected || zoomNorm >= dotBelow ? 'icon' : zoomNorm >= hideBelow ? 'dot' : 'hidden';
 
-            if (!isSelected && i % stride !== 0) {
+            if (mode === 'hidden') {
               el.style.opacity = '0';
               el.style.pointerEvents = 'none';
               if (ring) ring.style.display = 'none';
               continue;
             }
+            if (el.dataset.mode !== mode) el.dataset.mode = mode;
 
             tmpVec.set(poi.pos[0], Math.max(poi.pos[1], 3) + 12, poi.pos[2]);
             tmpVec.project(camera);
@@ -299,7 +346,7 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
                 className="gta-blip-ring"
                 style={{ display: 'none' }}
               />
-              <BlipIcon sprite={poi.sprite} color={poi.color || '#fd8ab4'} size={20} />
+              <PoiMarker poi={poi} />
             </div>
           </div>
         ))}
