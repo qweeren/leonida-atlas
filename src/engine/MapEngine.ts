@@ -27,10 +27,12 @@ import {
   type InteriorShaderUniforms,
   type LayerShaderUniforms,
   type OutlinePostUniforms,
+  metaTwinOf,
+  beginMetaPass,
 } from './shaders';
 import { fetchLmap, type ParsedLayerGroup } from './TileLoader';
 import { fetchJson, fetchJsonOptional, prefetchBuffer } from './dataCache';
-import { peekEarly, takeMrtTarget, takeRenderer } from './boot';
+import { GBuffer, peekEarly, takeMrtTarget, takeRenderer } from './boot';
 import { RoadRouter } from './Router';
 
 // Palette values are sRGB and the shaders write them unconverted, so keep them raw.
@@ -105,6 +107,18 @@ const PLACEHOLDER_THEME: PaletteTheme = {
 };
 let prewarmed: Promise<unknown> | null = null;
 
+/** A scene of the same meshes with their meta-pass materials, for compiling the twins. */
+function metaScene(world: THREE.Scene): THREE.Scene {
+  const s = new THREE.Scene();
+  for (const o of world.children) {
+    const m = o as THREE.Mesh;
+    const t = new THREE.Mesh(m.geometry, metaTwinOf(m.material as THREE.Material));
+    t.frustumCulled = false;
+    s.add(t);
+  }
+  return s;
+}
+
 // Draws nothing: every vertex lands outside clip space. Drawing a mesh with it once makes three.js
 // send all of its buffers (indices included, which only upload at draw time) to the GPU, so geometry
 // can upload as each file arrives instead of all at once in the first real frame.
@@ -145,8 +159,10 @@ export function prewarmMapPrograms(): void {
   // compile() only issues the work (it runs on ANGLE's worker threads). Not compileAsync: its
   // readiness polls are synchronous GPU round trips every 10 ms, each stalling the main thread
   // while the GPU process is busy; the first real draw waits once if a program isn't done yet.
-  e.renderer.setRenderTarget(e.target);
+  e.renderer.setRenderTarget(e.target.color);
   e.renderer.compile(world, cam);
+  e.renderer.setRenderTarget(e.target.meta);
+  e.renderer.compile(metaScene(world), cam);
   e.renderer.setRenderTarget(null);
   e.renderer.compile(post, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1));
   // three.js reads each program's uniforms and attributes on first draw, a synchronous round trip
@@ -180,7 +196,7 @@ export class MapEngine {
   private callbacks: EngineCallbacks;
 
   // 2-Pass MRT + Outline Post-Processing
-  private mrtTarget!: THREE.WebGLRenderTarget;
+  private mrtTarget!: GBuffer;
   private postScene: THREE.Scene;
   private postCamera: THREE.OrthographicCamera;
   private outlinePostMaterial!: THREE.ShaderMaterial;
@@ -358,9 +374,9 @@ export class MapEngine {
 
     this.outlinePostMaterial = createOutlinePostMaterial(CAMERA_NEAR, CAMERA_FAR, false);
     const postU = this.outlinePostMaterial.uniforms as OutlinePostUniforms;
-    postU.tColor.value = this.mrtTarget.textures[0];
-    postU.tMeta.value = this.mrtTarget.textures[1];
-    postU.tDepth.value = this.mrtTarget.depthTexture;
+    postU.tColor.value = this.mrtTarget.color.texture;
+    postU.tMeta.value = this.mrtTarget.meta.texture;
+    postU.tDepth.value = this.mrtTarget.color.depthTexture;
     setOutlineTargetSize(this.outlinePostMaterial, rw, rh);
 
     this.postScene = new THREE.Scene();
@@ -536,8 +552,10 @@ export class MapEngine {
       m.frustumCulled = false;
       world.add(m);
     }
-    this.renderer.setRenderTarget(this.mrtTarget);
+    this.renderer.setRenderTarget(this.mrtTarget.color);
     this.renderer.compile(world, this.camera);
+    this.renderer.setRenderTarget(this.mrtTarget.meta);
+    this.renderer.compile(metaScene(world), this.camera);
     this.renderer.setRenderTarget(null);
     this.renderer.compile(this.postScene, this.postCamera);
   }
@@ -1112,6 +1130,29 @@ export class MapEngine {
     ch.port2.postMessage(0);
   }
 
+  private metaSwap: THREE.Mesh[] = [];
+  private metaOrig: THREE.Material[] = [];
+
+  /** Draws the scene again into the meta target, each mesh with its meta twin (see metaTwinOf). */
+  private renderMetaPass(): void {
+    const meshes = this.metaSwap;
+    const orig = this.metaOrig;
+    beginMetaPass();
+    this.scene.traverseVisible((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || Array.isArray(m.material)) return;
+      meshes.push(m);
+      orig.push(m.material);
+      m.material = metaTwinOf(m.material);
+    });
+    this.renderer.setRenderTarget(this.mrtTarget.meta);
+    this.renderer.clear(true, true, false);
+    this.renderer.render(this.scene, this.camera);
+    for (let i = 0; i < meshes.length; i++) meshes[i].material = orig[i];
+    meshes.length = 0;
+    orig.length = 0;
+  }
+
   private uploadScene = new THREE.Scene();
 
   /** Sends these groups' buffers to the GPU now (see getUploadMaterial). */
@@ -1330,9 +1371,10 @@ export class MapEngine {
     this.addNextSector();
 
     // Pass 1: Render 3D world + interiors into MRT G-Buffer (Color + Meta + Depth)
-    this.renderer.setRenderTarget(this.mrtTarget);
+    this.renderer.setRenderTarget(this.mrtTarget.color);
     this.renderer.clear(true, true, false);
     this.renderer.render(this.scene, this.camera);
+    this.renderMetaPass();
 
     // Pass 2: Composite MRT through PS_OutlinesRender to screen, then render overlays cleanly
     this.renderer.setRenderTarget(null);

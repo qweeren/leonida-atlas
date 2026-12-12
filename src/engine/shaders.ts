@@ -117,8 +117,15 @@ export const MINIMAP_FRAGMENT_SHADER = /* glsl */ `
   in float vOrigHeight;
 
   ${LOGDEPTH_FS_PARS}
+  // One output per pass: the colour pass and the META_PASS twin each write a single target (see
+  // GBuffer in boot.ts); the unwritten one is a plain variable the compiler drops.
+  #ifdef META_PASS
+  layout(location = 0) out vec4 gMeta;
+  vec4 gColor;
+  #else
   layout(location = 0) out vec4 gColor;
-  layout(location = 1) out vec4 gMeta;
+  vec4 gMeta;
+  #endif
 
   ${OCT_ENCODE_GLSL}
 
@@ -191,8 +198,15 @@ export const WATER_FRAGMENT_SHADER = /* glsl */ `
   in float vOrigHeight;
 
   ${LOGDEPTH_FS_PARS}
+  // One output per pass: the colour pass and the META_PASS twin each write a single target (see
+  // GBuffer in boot.ts); the unwritten one is a plain variable the compiler drops.
+  #ifdef META_PASS
+  layout(location = 0) out vec4 gMeta;
+  vec4 gColor;
+  #else
   layout(location = 0) out vec4 gColor;
-  layout(location = 1) out vec4 gMeta;
+  vec4 gMeta;
+  #endif
 
   ${OCT_ENCODE_GLSL}
 
@@ -371,6 +385,7 @@ export function createLayerMaterial(
     polygonOffset: isRoad || layerId === 4 || layerId === 15,
     polygonOffsetFactor: isRoad ? -2 : -1,
     polygonOffsetUnits: isRoad ? -2 : -1,
+    userData: { gbuffer: true },
   });
 }
 
@@ -569,8 +584,15 @@ const INTERIOR_FRAGMENT_SHADER = /* glsl */ `
   in vec4 vColor1;
 
   ${LOGDEPTH_FS_PARS}
+  // One output per pass: the colour pass and the META_PASS twin each write a single target (see
+  // GBuffer in boot.ts); the unwritten one is a plain variable the compiler drops.
+  #ifdef META_PASS
+  layout(location = 0) out vec4 gMeta;
+  vec4 gColor;
+  #else
   layout(location = 0) out vec4 gColor;
-  layout(location = 1) out vec4 gMeta;
+  vec4 gMeta;
+  #endif
 
   ${OCT_ENCODE_GLSL}
 
@@ -618,5 +640,60 @@ export function createInteriorMaterial(
     side: THREE.DoubleSide,
     transparent: true,
     depthWrite: true,
+    userData: { gbuffer: true },
   });
+}
+
+const metaTwins = new WeakMap<THREE.Material, THREE.Material>();
+const metaSynced = new WeakMap<THREE.Material, number>();
+let metaFrame = 0;
+
+/** Starts a meta pass: each twin's render state is then copied once, not once per mesh. */
+export function beginMetaPass(): void {
+  metaFrame++;
+}
+
+/**
+ * The material a mesh draws with in the meta pass. G-buffer materials get a META_PASS twin sharing
+ * their uniforms; anything else writes depth only, as it left the meta target untouched when both
+ * were one two-output target. The twin's render state is copied from the original on every call.
+ */
+export function metaTwinOf(mat: THREE.Material): THREE.Material {
+  let t = metaTwins.get(mat);
+  if (!t) {
+    if (mat.userData.gbuffer) {
+      const sm = (mat as THREE.ShaderMaterial).clone();
+      sm.uniforms = (mat as THREE.ShaderMaterial).uniforms;
+      sm.defines = { ...(mat as THREE.ShaderMaterial).defines, META_PASS: '' };
+      t = sm;
+    } else {
+      t = new THREE.MeshBasicMaterial({ colorWrite: false });
+    }
+    metaTwins.set(mat, t);
+  }
+  if (metaSynced.get(t) === metaFrame) return t;
+  metaSynced.set(t, metaFrame);
+  t.visible = mat.visible;
+  t.transparent = mat.transparent;
+  t.depthTest = mat.depthTest;
+  t.depthWrite = mat.depthWrite;
+  t.depthFunc = mat.depthFunc;
+  t.side = mat.side;
+  t.polygonOffset = mat.polygonOffset;
+  t.polygonOffsetFactor = mat.polygonOffsetFactor;
+  t.polygonOffsetUnits = mat.polygonOffsetUnits;
+  (t as THREE.MeshBasicMaterial).wireframe = (mat as THREE.MeshBasicMaterial).wireframe ?? false;
+  if (mat.userData.gbuffer) {
+    t.blending = mat.blending;
+    t.blendSrc = mat.blendSrc;
+    t.blendDst = mat.blendDst;
+    t.blendEquation = mat.blendEquation;
+    t.blendSrcAlpha = mat.blendSrcAlpha;
+    t.blendDstAlpha = mat.blendDstAlpha;
+    t.blendEquationAlpha = mat.blendEquationAlpha;
+    t.premultipliedAlpha = mat.premultipliedAlpha;
+    t.opacity = mat.opacity;
+    t.alphaTest = mat.alphaTest;
+  }
+  return t;
 }

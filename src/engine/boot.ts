@@ -81,44 +81,63 @@ export function createEarlyRenderer(): void {
   early.setSize(window.innerWidth, window.innerHeight);
   // And the G-buffer: its first bind allocates the attachments and checks the framebuffer, which
   // waits on the GPU process the same way.
-  earlyTarget = createMrtTarget(Math.max(1, Math.floor(window.innerWidth * dpr)), Math.max(1, Math.floor(window.innerHeight * dpr)));
-  early.setRenderTarget(earlyTarget);
+  earlyTarget = new GBuffer(Math.max(1, Math.floor(window.innerWidth * dpr)), Math.max(1, Math.floor(window.innerHeight * dpr)));
+  early.setRenderTarget(earlyTarget.color);
+  early.setRenderTarget(earlyTarget.meta);
   early.setRenderTarget(null);
 }
 
-let earlyTarget: THREE.WebGLRenderTarget | null = null;
+let earlyTarget: GBuffer | null = null;
 
-// The map's 2-attachment G-buffer (colour + meta) with a sampled depth texture.
-function createMrtTarget(rw: number, rh: number): THREE.WebGLRenderTarget {
-  const depthTex = new THREE.DepthTexture(rw, rh);
-  depthTex.format = THREE.DepthFormat;
-  depthTex.type = THREE.UnsignedIntType;
-  depthTex.minFilter = THREE.NearestFilter;
-  depthTex.magFilter = THREE.NearestFilter;
-
-  return new THREE.WebGLRenderTarget(rw, rh, {
-    count: 2,
-    minFilter: THREE.LinearFilter,
-    magFilter: THREE.LinearFilter,
-    format: THREE.RGBAFormat,
-    type: THREE.UnsignedByteType,
-    depthBuffer: true,
-    depthTexture: depthTex,
-  });
+/**
+ * The map's G-buffer: colour (with the sampled depth) and meta, as two single-output targets drawn
+ * in two passes. Not one two-output target: ANGLE's D3D11 backend links each program for a single
+ * output and compiles a second pixel shader at the first draw into two, synchronously on the GPU
+ * process's main thread (~20 ms a program), which put ~90 ms on every cold load.
+ */
+export class GBuffer {
+  color: THREE.WebGLRenderTarget;
+  meta: THREE.WebGLRenderTarget;
+  constructor(rw: number, rh: number) {
+    const depthTex = new THREE.DepthTexture(rw, rh);
+    depthTex.format = THREE.DepthFormat;
+    depthTex.type = THREE.UnsignedIntType;
+    depthTex.minFilter = THREE.NearestFilter;
+    depthTex.magFilter = THREE.NearestFilter;
+    const opts = {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: true,
+    } as const;
+    this.color = new THREE.WebGLRenderTarget(rw, rh, { ...opts, depthTexture: depthTex });
+    this.meta = new THREE.WebGLRenderTarget(rw, rh, opts);
+  }
+  get width(): number { return this.color.width; }
+  get height(): number { return this.color.height; }
+  setSize(rw: number, rh: number): void {
+    this.color.setSize(rw, rh);
+    this.meta.setSize(rw, rh);
+  }
+  dispose(): void {
+    this.color.dispose();
+    this.meta.dispose();
+  }
 }
 
 /** The early renderer and G-buffer, if built, for work that should start before React. */
-export function peekEarly(): { renderer: THREE.WebGLRenderer; target: THREE.WebGLRenderTarget } | null {
+export function peekEarly(): { renderer: THREE.WebGLRenderer; target: GBuffer } | null {
   return early && earlyTarget ? { renderer: early, target: earlyTarget } : null;
 }
 
 /** The early G-buffer when its size matches, once; otherwise a new one. */
-export function takeMrtTarget(rw: number, rh: number): THREE.WebGLRenderTarget {
+export function takeMrtTarget(rw: number, rh: number): GBuffer {
   const t = earlyTarget;
   earlyTarget = null;
   if (t && t.width === rw && t.height === rh) return t;
   t?.dispose();
-  return createMrtTarget(rw, rh);
+  return new GBuffer(rw, rh);
 }
 
 /** The early renderer, once; otherwise a new one. */
