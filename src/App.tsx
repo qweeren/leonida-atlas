@@ -277,7 +277,8 @@ export default function App() {
         style={{
           position: 'fixed',
           inset: 0,
-          cursor: !perspective3D && !hoveredPoi ? 'none' : gpsMode ? 'crosshair' : 'grab',
+          // Hovered blip: the map's cursor type kHandFinger (its texture isn't located; browser hand).
+          cursor: hoveredPoi ? 'pointer' : !perspective3D ? 'none' : gpsMode ? 'crosshair' : 'grab',
         }}
       />
 

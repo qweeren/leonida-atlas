@@ -121,7 +121,7 @@ def rbf_to_xml(b: bytes) -> str:
 # 50465cd1 stroke, 8eb3d397 layout params. Colours are joaat(COLOR_*) into the palette 01c2a9000.
 APP_STYLES = [
     "TOOLTIP_CARD_HORIZONTAL_GRADIENT", "TOOLTIP_CARD_LAYOUT_PARAMS", "MENU_SUBHEADER",
-    "HUD_TOOLTIP_CARD_TEXT", "MENU_TEXT_NEUTRAL_ENABLED",
+    "HUD_TOOLTIP_CARD_TEXT", "MENU_TEXT_NEUTRAL_ENABLED", "MAP_CROSSHAIR_TEXTURE",
 ]
 
 
@@ -171,6 +171,8 @@ def resolve_styles(names: list[str]) -> dict:
                     st["fill"] = colour(f)
             elif kind == "50465cd1":
                 st["stroke"] = {**colour(pr["2b97ae60"]), "thickness": pr["Thickness"]}
+            elif kind == "f2aa5c5c" and pr["4374abeb"] != "0000000000000000":
+                st["texture"] = pr["4374abeb"]  # 64-bit id in data/ttdb/ui/ttdb_ui.ttpf
             elif kind == "8eb3d397":
                 big = 3.0e38
                 st["layout"] = {k: v for k, v in pr["params"].items() if isinstance(v, float) and v < big}
@@ -206,6 +208,19 @@ def main() -> None:
     print(f"[ui] Wrote {len(index)} UI files to {xml_dir} ({bad} skipped).")
     styles = resolve_styles(APP_STYLES)
     dest = ROOT / "public" / "data" / "ui_styles.json"
+    # Image styles: decode their texture from the UI texture pack (SixNG's `stickers --id` reads
+    # any texture of the packs by its 64-bit id) to public/data/ui/<STYLE>.png.
+    tex_dir = ROOT / "public" / "data" / "ui"
+    tex_dir.mkdir(parents=True, exist_ok=True)
+    for name, st in styles.items():
+        if "texture" not in st:
+            continue
+        tmp = UI_DIR / "tex"
+        subprocess.run([cfg["sixngExe"], "--game", cfg["gameDir"], "--work", cfg["sixngWorkDir"], "--quiet",
+                        "stickers", "--id", st["texture"], "-o", str(tmp)], check=True, capture_output=True)
+        png = next(tmp.rglob(f"{st['texture']}.png"))
+        (tex_dir / f"{name}.png").write_bytes(png.read_bytes())
+        st["image"] = f"/data/ui/{name}.png"
     dest.write_text(json.dumps(styles, indent=1), encoding="utf-8")
     print(f"[ui] Wrote {len(styles)} resolved styles to {dest}.")
 

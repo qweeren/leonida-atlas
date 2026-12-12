@@ -124,7 +124,8 @@ export const HUD: React.FC<HUDProps> = ({
 }) => {
   const [layersOpen, setLayersOpen] = useState(false);
   const [tabToast, setTabToast] = useState<string | null>(null);
-  const crosshairRef = useRef<HTMLDivElement | null>(null);
+  const crosshairRef = useRef<HTMLImageElement | null>(null);
+  const cursorUnit = Math.min(window.innerWidth / 3840, window.innerHeight / 2160);
 
   const isDay = theme === 'day' || theme === 'radarDay';
   const lodTier = getLodTierName(camera.zoomFactor);
@@ -171,32 +172,27 @@ export const HUD: React.FC<HUDProps> = ({
 
   return (
     <>
-      {/* 2D Crosshair Reticle (hidden in 3D mode or when hovering a POI blip) */}
+      {/* Map cursor (map_scripted/controls/map_cursor): IMG_MapCrosshair, style MAP_CROSSHAIR_TEXTURE,
+          256 units on a 3840 x 2160 canvas, centred on the cursor. Shown only in 2D (CursorIs3d,
+          inverted) and when no blip is hovered (ItemHovered == false). */}
       {!perspective3D && !hoveredPoi && (
-        <div
+        <img
           ref={crosshairRef}
+          src="/data/ui/MAP_CROSSHAIR_TEXTURE.png"
+          alt=""
           style={{
             position: 'fixed',
             top: 0,
             left: 0,
-            width: 36,
-            height: 36,
-            marginLeft: -18,
-            marginTop: -18,
+            width: 256 * cursorUnit,
+            height: 256 * cursorUnit,
+            marginLeft: -128 * cursorUnit,
+            marginTop: -128 * cursorUnit,
             pointerEvents: 'none',
             zIndex: 22,
             willChange: 'transform',
           }}
-        >
-          <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
-            <circle cx="18" cy="18" r="10" stroke="rgba(249,249,249,0.72)" strokeWidth="1.4" />
-            <circle cx="18" cy="18" r="2" fill="#fd8ab4" />
-            <line x1="18" y1="2" x2="18" y2="9" stroke="#f9f9f9" strokeWidth="1.6" />
-            <line x1="18" y1="27" x2="18" y2="34" stroke="#f9f9f9" strokeWidth="1.6" />
-            <line x1="2" y1="18" x2="9" y2="18" stroke="#f9f9f9" strokeWidth="1.6" />
-            <line x1="27" y1="18" x2="34" y2="18" stroke="#f9f9f9" strokeWidth="1.6" />
-          </svg>
-        </div>
+        />
       )}
 
       {/* ====================================================================

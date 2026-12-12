@@ -1285,8 +1285,9 @@ export class MapEngine {
         this.lastHoverWorld = [hit.x, hit.y, hit.z];
         const reticlePos = snappedPoi ? snappedPoi.pos : this.lastHoverWorld;
         this.reticleGroup.position.set(reticlePos[0], Math.max(reticlePos[1], 3) + 2, reticlePos[2]);
-        this.reticleGroup.visible = this.perspective3D;
-        this.reticleOuterMat.color.setHex(snappedPoi ? 0x22e8cd : 0xfd8ab4);
+        // The game's 3D map cursor art isn't in the UI data (map_cursor hides the crosshair in 3D),
+        // so no reticle is drawn rather than an invented one.
+        this.reticleGroup.visible = false;
 
         const county = this.findCountyAt(hit.x, hit.z);
         this.updateCountyHighlight(county);
