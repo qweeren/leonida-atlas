@@ -3,27 +3,6 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Leonida Atlas — Interactive 3D Map</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <!-- Web fonts are fallbacks behind the game fonts: load them without blocking first render. -->
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700;800&display=swap"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <link rel="stylesheet" href="/fonts/fonts.css" />
-    <!-- Map data the first view needs, fetched from the start instead of after JS boot and WebGL setup
-         (src/engine/dataCache.ts picks these up). -->
-    <link rel="preload" href="/data/manifest.json" as="fetch" crossorigin="anonymous" />
-    <link rel="preload" href="/data/palettes.json" as="fetch" crossorigin="anonymous" />
-    <link rel="preload" href="/data/labels.json" as="fetch" crossorigin="anonymous" />
-    <link rel="preload" href="/data/map_label_styles.json" as="fetch" crossorigin="anonymous" />
-    <link rel="preload" href="/data/regions.json" as="fetch" crossorigin="anonymous" />
-    <link rel="preload" href="/data/pois.json" as="fetch" crossorigin="anonymous" />
-    <link rel="preload" href="/data/interiors_manifest.json" as="fetch" crossorigin="anonymous" />
-    <link rel="preload" href="/data/roads.bin" as="fetch" crossorigin="anonymous" />
     <script>
       // Boot work that does not need the app bundle, started before it arrives:
       // - a worker fetches the map geometry, so large bodies keep streaming while the main thread is
@@ -32,7 +11,26 @@
       //   download and compile instead of following it.
       // src/engine/boot.ts picks both up; without them the app falls back to doing it itself.
       (function () {
-        var boot = (window.__atlasBoot = { gl: null, canvas: null, fetchBuffer: null });
+        var boot = (window.__atlasBoot = { gl: null, canvas: null, fetchBuffer: null, early: {} });
+        // The web fonts are fallbacks behind the game fonts. Attached after the load event so a slow
+        // third-party request neither blocks rendering nor keeps the tab in its loading state.
+        addEventListener('load', function () {
+          var l = document.createElement('link');
+          l.rel = 'stylesheet';
+          l.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700;800&display=swap';
+          document.head.appendChild(l);
+        });
+        // Data the first view needs, requested now; src/engine/dataCache.ts takes these responses.
+        // fetch() rather than <link rel=preload>: preloads keep the tab in its loading state, and
+        // the browser's loading-UI raster then queues ahead of the map's GL work on the GPU process.
+        [
+          '/data/manifest.json', '/data/palettes.json', '/data/labels.json', '/data/map_label_styles.json',
+          '/data/regions.json', '/data/pois.json', '/data/interiors_manifest.json', '/data/roads.bin',
+        ].forEach(function (u) {
+          var p = fetch(u);
+          p.catch(function () {});
+          boot.early[u] = p;
+        });
         try {
           var w = new Worker(
             URL.createObjectURL(
@@ -72,6 +70,21 @@
         } catch (e) {}
         try {
           var c = document.createElement('canvas');
+          // Created at the size the app will give it (src/engine/boot.ts), so the drawing buffer is
+          // allocated once: a resize reallocates it synchronously on the GPU process.
+          var dpr = Math.min(window.devicePixelRatio || 1, 2);
+          c.width = Math.floor(innerWidth * dpr);
+          c.height = Math.floor(innerHeight * dpr);
+          ['width', 'height'].forEach(function (k) {
+            // Setting a canvas dimension to its current value still discards and reallocates the
+            // buffer; three.js does that on every setSize, so same-value sets are skipped here.
+            var d = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, k);
+            Object.defineProperty(c, k, {
+              configurable: true,
+              get: function () { return d.get.call(this); },
+              set: function (v) { if (d.get.call(this) !== v) d.set.call(this, v); },
+            });
+          });
           var gl = c.getContext('webgl2', {
             alpha: false,
             depth: true,
@@ -82,12 +95,34 @@
             powerPreference: 'high-performance',
           });
           if (gl) {
+            // getContext returns before ANGLE has set up the device; the first synchronous call
+            // waits for it. Make that call now, before the page's first paint queues raster work
+            // ahead of it on the GPU process. Enabling parallel compile here also means every
+            // program the app compiles later builds on background threads instead of serially.
+            // Enabling an extension is a synchronous round trip too, so the ones three.js asks for
+            // are enabled here while the GPU process is idle (later requests are answered locally).
+            [
+              'KHR_parallel_shader_compile', 'EXT_color_buffer_float', 'WEBGL_clip_cull_distance',
+              'OES_texture_float_linear', 'EXT_color_buffer_half_float', 'WEBGL_multisampled_render_to_texture',
+              'WEBGL_render_shared_exponent', 'EXT_texture_filter_anisotropic', 'WEBGL_multi_draw',
+              'EXT_clip_control', 'WEBGL_lose_context',
+            ].forEach(function (x) { gl.getExtension(x); });
+            // Read again by three.js at setup (src/engine/boot.ts answers those reads from these).
+            boot.version = gl.getParameter(gl.VERSION);
+            boot.scissor = gl.getParameter(gl.SCISSOR_BOX);
+            boot.viewport = gl.getParameter(gl.VIEWPORT);
+          }
+          if (gl) {
             boot.gl = gl;
             boot.canvas = c;
           }
         } catch (e) {}
       })();
     </script>
+    <title>Leonida Atlas — Interactive 3D Map</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="/fonts/fonts.css" />
   </head>
   <body class="bg-[#060514] text-white overflow-hidden select-none">
     <div id="root"></div>

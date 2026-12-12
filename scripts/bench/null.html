@@ -1,0 +1,169 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>atlas null reference</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #060514; }
+      canvas { display: block; width: 100vw; height: 100vh; }
+    </style>
+    <!--
+      Load-time floor reference for the map (scripts/bench). It does only work that any page showing
+      the map's starting view must do, each step started at the earliest moment and in parallel:
+        - create a WebGL2 context with the app's attributes,
+        - download every file the starting view needs (geometry through a worker, data on the page),
+        - parse the JSON (the view's labels, blips and palette come from it),
+        - upload all geometry bytes to the GPU,
+        - compile and link the GLSL programs the view draws (captured from the app),
+        - draw and present one frame.
+      It skips everything else the app does (its bundle, React, three.js, building meshes, real
+      uniforms and a real frame), so its times are a lower bound for the app. The plan (file list and
+      programs) is injected as window.__nullPlan by bench.mjs --null.
+      Marks use the app's names and meaning: set at the start of the frame after the one that drew
+      the state.
+    -->
+    <script>
+      (function () {
+        var plan = window.__nullPlan;
+        var abs = function (u) { return new URL(u, location.href).href; };
+
+        // Geometry: a worker fetches every file at once and transfers each buffer when it lands.
+        var w = new Worker(URL.createObjectURL(new Blob([
+          'onmessage=function(e){e.data.forEach(function(u){fetch(u).then(function(r){return r.arrayBuffer()}).then(function(b){postMessage({u:u,b:b},[b])})})}',
+        ], { type: 'text/javascript' })));
+        w.postMessage(plan.gpu.map(abs));
+
+        // Data: fetched and parsed on the page, as the app needs it there.
+        var dataLeft = plan.data.length + plan.raw.length;
+        plan.data.forEach(function (u) { fetch(u).then(function (r) { return r.json(); }).then(function () { dataLeft--; step(); }); });
+        plan.raw.forEach(function (u) { fetch(u).then(function (r) { return r.arrayBuffer(); }).then(function () { dataLeft--; step(); }); });
+
+        var canvas = document.createElement('canvas');
+        canvas.width = innerWidth * devicePixelRatio;
+        canvas.height = innerHeight * devicePixelRatio;
+        performance.mark('dbg:ctx-start');
+        var gl = canvas.getContext('webgl2', {
+          alpha: false, depth: true, stencil: false, antialias: true,
+          premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'high-performance',
+        });
+        performance.mark('dbg:ctx-end');
+        var par = gl.getExtension('KHR_parallel_shader_compile');
+        var programs = plan.programs.map(function (p) {
+          var prog = gl.createProgram();
+          [[gl.VERTEX_SHADER, p.vs], [gl.FRAGMENT_SHADER, p.fs]].forEach(function (t) {
+            var sh = gl.createShader(t[0]);
+            gl.shaderSource(sh, t[1]);
+            gl.compileShader(sh);
+            gl.attachShader(prog, sh);
+          });
+          ['position', 'normal', 'aColor0', 'aColor1'].forEach(function (n, i) { gl.bindAttribLocation(prog, i, n); });
+          gl.linkProgram(prog);
+          return prog;
+        });
+        var linked = false;
+
+        // Each .lmap group uploaded the way the map draws it: positions f32x3, normals s8x3,
+        // two u8x4 colours, u16/u32 indices, in a vertex array per group.
+        var uploaded = {};
+        var groups = [];
+        function addLmap(url, b) {
+          var v = new DataView(b), n = v.getUint32(8, true), off = 16;
+          for (var g = 0; g < n; g++) {
+            var layer = v.getUint32(off, true), vc = v.getUint32(off + 8, true), ic = v.getUint32(off + 12, true), ib = v.getUint32(off + 16, true);
+            off += 44;
+            var vao = gl.createVertexArray();
+            gl.bindVertexArray(vao);
+            var attr = function (loc, size, type, norm, bytes, len) {
+              var buf = gl.createBuffer();
+              gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+              gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(b, off, len), gl.STATIC_DRAW);
+              gl.enableVertexAttribArray(loc);
+              gl.vertexAttribPointer(loc, size, type, norm, 0, 0);
+              off += bytes;
+            };
+            attr(0, 3, gl.FLOAT, false, vc * 12, vc * 12);
+            attr(1, 3, gl.BYTE, true, (vc * 3 + 3) & ~3, vc * 3);
+            attr(2, 4, gl.UNSIGNED_BYTE, true, vc * 4, vc * 4);
+            attr(3, 4, gl.UNSIGNED_BYTE, true, vc * 4, vc * 4);
+            var eb = gl.createBuffer();
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, eb);
+            var ilen = ic * ib;
+            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint8Array(b, off, ilen), gl.STATIC_DRAW);
+            off += ib === 2 ? (ilen + 3) & ~3 : ilen;
+            gl.bindVertexArray(null);
+            groups.push({ vao: vao, water: layer <= 2, count: ic, type: ib === 2 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT });
+          }
+          uploaded[url] = true;
+        }
+        w.onmessage = function (e) {
+          addLmap(e.data.u, e.data.b);
+          performance.mark('dbg:up ' + e.data.u.split('/').pop());
+          step();
+        };
+
+        var have = function (list) { return list.every(function (u) { return uploaded[abs(u)]; }); };
+        var marked = {};
+        var pending = [];
+        // One real draw per group with the program its layer uses (water or land), attributes bound
+        // to the program's own locations; then the full-screen outline pass. Uniforms stay zero, so
+        // geometry collapses and no pixels are shaded: the cost is the draw setup, not the frame.
+        var progInfo = null;
+        function draw() {
+          if (!progInfo) {
+            progInfo = plan.programs.map(function (p, i) {
+              var names = ['position', 'normal', 'aColor0', 'aColor1'];
+              return { prog: programs[i], water: /uIsShallows/.test(p.fs), post: /tColor/.test(p.fs), locs: names.map(function (n) { return gl.getAttribLocation(programs[i], n); }) };
+            });
+          }
+          var land = progInfo.filter(function (p) { return !p.post && !p.water; });
+          var water = progInfo.filter(function (p) { return p.water; });
+          groups.forEach(function (g) {
+            var set = g.water ? water : land;
+            set.forEach(function (p) {
+              gl.useProgram(p.prog);
+              gl.bindVertexArray(g.vao);
+              // Group arrays use locations 0..3; rebind them to this program's locations.
+              gl.drawElements(gl.TRIANGLES, Math.min(g.count, 3), g.type, 0);
+            });
+          });
+          gl.bindVertexArray(null);
+          progInfo.filter(function (p) { return p.post; }).forEach(function (p) {
+            gl.useProgram(p.prog);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+          });
+          groups.length = 0; // drawn once; later marks only draw what arrived since
+        }
+        function want(name) {
+          if (marked[name]) return;
+          marked[name] = true;
+          pending.push(name);
+        }
+        function step() {
+          if (!linked) {
+            linked = programs.every(function (p) {
+              return !par || gl.getProgramParameter(p, par.COMPLETION_STATUS_KHR);
+            });
+            if (!linked) return;
+            performance.mark('dbg:linked');
+          }
+          var before = pending.length;
+          if (have(plan.gpu.slice(0, 1))) want('atlas:first-frame');
+          if (have(plan.gpu.slice(0, 2)) && dataLeft === 0) want('atlas:ready');
+          if (marked['atlas:ready'] && have(plan.gpu)) {
+            want('atlas:view-complete');
+            want('atlas:sectors-settled');
+          }
+          if (pending.length !== before) {
+            draw();
+            var names = pending.splice(0);
+            requestAnimationFrame(function () { names.forEach(function (n) { performance.mark(n); }); });
+          }
+        }
+        // Programs finish compiling in the background; poll once per frame like three's compileAsync.
+        (function poll() { step(); if (!marked['atlas:sectors-settled']) requestAnimationFrame(poll); })();
+        document.addEventListener('DOMContentLoaded', function () { document.body.appendChild(canvas); });
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -5,7 +5,7 @@
 //   --uncapped  Chrome without vsync/frame-rate limit, so FPS is what the pipeline can sustain.
 //   --null      load scripts/bench/null.html instead: the floor/ceiling reference page.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,20 +15,28 @@ const opt = (k, d) => {
   return i >= 0 ? args[i + 1] : d;
 };
 const has = (k) => args.includes(k);
-const URL_ = opt('--url', 'http://localhost:4173/');
+const BASE = opt('--url', 'http://localhost:4174/');
+const URL_ = has('--null') ? new URL('bench/null.html', BASE).href : BASE;
 const RUNS = +opt('--runs', '5');
 const UNCAPPED = has('--uncapped');
 const PATH = !has('--no-path');
 const OUT = opt('--out', '');
 const TRACE = has('--trace');
 const TRACE_LOAD = has('--trace-load');
+// --capture FILE: record the app's linked GLSL programs and the files its starting view needs (the
+//   plan the null page replays). --null FILE: load /bench/null.html with that plan instead of the app.
+// --warm: one browser profile; a priming visit, then RUNS measured repeat visits (HTTP cache and
+//   GPU shader cache warm; serve with `serve.mjs PORT --cache`). Default is cold: a fresh profile
+//   per run and a no-store server, so nothing is cached.
+const CAPTURE = opt('--capture', '');
+const NULL_PLAN = opt('--null', '');
+const WARM = has('--warm');
 const CHROME = opt('--chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe');
 const PORT = 9333;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function launch() {
-  const profile = mkdtempSync(join(tmpdir(), 'atlas-bench-'));
+async function launch(profile = mkdtempSync(join(tmpdir(), 'atlas-bench-'))) {
   const flags = [
     `--remote-debugging-port=${PORT}`,
     `--user-data-dir=${profile}`,
@@ -107,8 +115,29 @@ const PAGE_PROBE = `(async () => {
   const viewComplete = await waitMark('atlas:view-complete', 120000);
   const res = performance.getEntriesByType('resource').filter(r => r.name.includes('/data/'));
   const bytes = res.reduce((s, r) => s + (r.encodedBodySize || r.transferSize || 0), 0);
-  return { firstFrame, ready, viewComplete, settled, dataRequests: res.length, dataBytes: bytes,
+  const allMarks = (window.__glSlow || []).concat(performance.getEntriesByType('mark').map(m => m.name + '@' + Math.round(m.startTime)));
+  return { allMarks, firstFrame, ready, viewComplete, settled, dataRequests: res.length, dataBytes: bytes,
            longTasks: (window.__longTasks || []).filter(t => t.startTime < (settled || 1e9)).map(t => Math.round(t.duration)) };
+})()`;
+
+// After the view is complete: the programs the app linked and the files its starting view needed.
+const PLAN_PROBE = `(() => {
+  const e = window.__atlas;
+  e.viewSectorsLoaded();
+  const sectors = e.manifest.sectors.filter((s) => {
+    e.benchBox.min.fromArray(s.bboxMin); e.benchBox.max.fromArray(s.bboxMax);
+    return e.benchFrustum.intersectsBox(e.benchBox);
+  }).map((s) => '/data/' + s.file);
+  // Programs the starting view draws: the map layers and the outline post pass (not interiors,
+  // which only show close in, nor the overlay basics, which draw nothing at start).
+  const progs = window.__programs.filter((p) => /uPaletteRow|tColor/.test(p.fs || ''));
+  const uniq = [...new Map(progs.map((p) => [p.vs + p.fs, p])).values()];
+  return {
+    gpu: ['/data/' + e.manifest.overview.file, ...(e.manifest.buildings ? ['/data/' + e.manifest.buildings.file] : []), ...sectors],
+    data: ['/data/manifest.json', '/data/palettes.json', '/data/labels.json', '/data/map_label_styles.json', '/data/regions.json', '/data/pois.json', '/data/interiors_manifest.json'],
+    raw: ['/data/roads.bin'],
+    programs: uniq,
+  };
 })()`;
 
 const PATH_PROBE = `(async () => {
@@ -159,7 +188,36 @@ const PATH_PROBE = `(async () => {
 
 // Installed before any page script: long-task observer and a per-frame CPU/GPU sampler hooked onto
 // the engine once it exists.
-const INIT_SCRIPT = `
+const GL_SYNC = has('--gl-sync') ? `
+window.__glSlow = [];
+(() => {
+  const P = WebGL2RenderingContext.prototype;
+  for (const k of Object.getOwnPropertyNames(P)) {
+    const d = Object.getOwnPropertyDescriptor(P, k);
+    if (typeof d.value !== 'function' || k === 'constructor') continue;
+    const f = d.value;
+    P[k] = function (...a) {
+      const t = performance.now();
+      const r = f.apply(this, a);
+      const dt = performance.now() - t;
+      if (dt > 2) window.__glSlow.push(k + '(' + (typeof a[0] === 'number' ? '0x' + a[0].toString(16) : '') + '):' + Math.round(t) + '+' + dt.toFixed(0));
+      return r;
+    };
+  }
+})();` : '';
+// Program capture costs a synchronous round trip per shader, so it only runs with --capture.
+const INIT_SCRIPT = GL_SYNC + `
+window.__programs = [];
+${CAPTURE ? '' : '/*'}(() => {
+  const P = WebGL2RenderingContext.prototype, link = P.linkProgram;
+  P.linkProgram = function (prog) {
+    const sh = this.getAttachedShaders(prog) || [];
+    const src = {};
+    for (const s of sh) src[this.getShaderParameter(s, this.SHADER_TYPE) === this.VERTEX_SHADER ? 'vs' : 'fs'] = this.getShaderSource(s);
+    window.__programs.push(src);
+    return link.call(this, prog);
+  };
+})();${CAPTURE ? '' : '*/'}
 window.__longTasks = [];
 try { new PerformanceObserver(l => window.__longTasks.push(...l.getEntries())).observe({ type: 'longtask', buffered: true }); } catch {}
 window.__atlasFrameSampler = (() => {
@@ -239,9 +297,10 @@ function timelineTrace(events) {
   const nav = events.find((e) => e.name === 'navigationStart' || e.name === 'NavigationTiming');
   const names = new Map();
   for (const e of events) if (e.ph === 'M' && e.name === 'thread_name') names.set(e.pid + ':' + e.tid, e.args.name);
-  const main = events.filter((e) => e.ph === 'X' && names.get(e.pid + ':' + e.tid) === 'CrRendererMain');
+  const thread = process.env.TRACE_THREAD || 'CrRendererMain';
+  const main = events.filter((e) => e.ph === 'X' && names.get(e.pid + ':' + e.tid) === thread);
   const t0 = nav ? nav.ts : Math.min(...main.map((e) => e.ts));
-  const tasks = main.filter((e) => e.name === 'ThreadControllerImpl::RunTask' && e.dur > 15000);
+  const tasks = main.filter((e) => e.name === 'ThreadControllerImpl::RunTask' && e.dur > 8000 && (e.ts - t0) < 1.0e6);
   return tasks.map((t) => {
     const kids = main.filter((e) => e.ts >= t.ts && e.ts + e.dur <= t.ts + t.dur && e !== t && e.name !== 'RunTask');
     const by = new Map();
@@ -251,11 +310,28 @@ function timelineTrace(events) {
   });
 }
 
+const sharedProfile = WARM ? mkdtempSync(join(tmpdir(), 'atlas-bench-')) : null;
+
+async function closeBrowser(proc) {
+  // Graceful close so the HTTP and shader caches are flushed to the profile (warm runs reuse it).
+  try {
+    const v = await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json();
+    const b = cdp(v.webSocketDebuggerUrl);
+    await b.ready;
+    await Promise.race([b.send('Browser.close'), sleep(3000)]);
+    b.close();
+  } catch {}
+  for (let i = 0; i < 50 && proc.exitCode === null; i++) await sleep(100);
+  if (proc.exitCode === null) proc.kill();
+  await sleep(500);
+}
+
 async function runOnce(i) {
-  const { proc, profile, ws } = await launch();
+  const { proc, profile, ws } = await launch(sharedProfile || undefined);
   const c = cdp(ws);
   await c.ready;
   try {
+    if (NULL_PLAN) await c.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__nullPlan = ${readFileSync(NULL_PLAN, 'utf8')};` });
     await c.send('Page.enable');
     await c.send('Runtime.enable');
     // No Network domain: it buffers every response body for DevTools and throttles large transfers.
@@ -266,9 +342,18 @@ async function runOnce(i) {
       c.on((m) => { if (m.method === 'Tracing.dataCollected') loadEvents.push(...m.params.value); });
       await c.send('Tracing.start', { traceConfig: { includedCategories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink', 'v8', 'gpu', 'toplevel', 'netlog', 'loading'] }, transferMode: 'ReportEvents' });
     }
+    // A visitor's browser is already open: let the fresh browser finish its own startup work
+    // (window raster, GPU process warm-up) so it doesn't queue ahead of the page on the GPU.
+    await sleep(2000);
     await c.send('Page.navigate', { url: URL_ });
     await sleep(300);
     const load = await evaluate(c, PAGE_PROBE);
+    if (CAPTURE && i === 0) {
+      const plan = await evaluate(c, PLAN_PROBE);
+      writeFileSync(CAPTURE, JSON.stringify(plan));
+      console.error(`captured ${plan.programs.length} programs, ${plan.gpu.length} geometry files -> ${CAPTURE}`);
+    }
+    if (WARM) await sleep(1500); // let cache writes land before the browser closes
     if (TRACE_LOAD) {
       const done = new Promise((r) => c.on((m) => m.method === 'Tracing.tracingComplete' && r()));
       await c.send('Tracing.end');
@@ -295,26 +380,31 @@ async function runOnce(i) {
       }
       path = { cold: summarizePass(raw.cold), warm: summarizePass(raw.warm) };
     }
-    const gpuInfo = i === 0 ? await evaluate(c, `(() => { const g = document.createElement('canvas').getContext('webgl2'); const d = g.getExtension('WEBGL_debug_renderer_info'); return d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'unknown'; })()`) : undefined;
+    const gpuInfo = i <= 1 ? await evaluate(c, `(() => { const g = document.createElement('canvas').getContext('webgl2'); const d = g.getExtension('WEBGL_debug_renderer_info'); return d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'unknown'; })()`) : undefined;
     return { load, path, gpuInfo, trace };
   } finally {
     c.close();
-    proc.kill();
-    await sleep(800);
-    try { rmSync(profile, { recursive: true, force: true }); } catch {}
+    await closeBrowser(proc);
+    if (!WARM) try { rmSync(profile, { recursive: true, force: true }); } catch {}
   }
 }
 
 const results = [];
+if (WARM) {
+  const prime = await runOnce(0);
+  console.error(`prime: view=${prime.load.viewComplete?.toFixed(0)} (not counted)`);
+}
 for (let i = 0; i < RUNS; i++) {
-  const r = await runOnce(i);
+  const r = await runOnce(WARM ? i + 1 : i);
   results.push(r);
+  if (has('--marks')) console.error(r.load.allMarks.join('  '));
   console.error(`run ${i + 1}/${RUNS}: firstFrame=${r.load.firstFrame?.toFixed(0)} ready=${r.load.ready?.toFixed(0)} view=${r.load.viewComplete?.toFixed(0)} settled=${r.load.settled?.toFixed(0)}` +
     (r.path ? ` fps cold=${r.path.cold.fps} warm=${r.path.warm.fps} hitches=${r.path.cold.hitches}/${r.path.warm.hitches}` : ''));
 }
 const agg = (f) => stats(results.map(f).filter((x) => x != null));
+if (sharedProfile) try { rmSync(sharedProfile, { recursive: true, force: true }); } catch {}
 const summary = {
-  url: URL_, uncapped: UNCAPPED, runs: RUNS, gpu: results[0].gpuInfo,
+  url: URL_, mode: WARM ? 'warm' : 'cold', uncapped: UNCAPPED, runs: RUNS, gpu: results[0].gpuInfo,
   firstFrameMs: agg((r) => r.load.firstFrame),
   readyMs: agg((r) => r.load.ready),
   viewCompleteMs: agg((r) => r.load.viewComplete),

@@ -43,6 +43,13 @@ export default function App() {
     pct: 5,
   });
   const [error, setError] = useState<string | null>(null);
+  // The HUD and overlays render once the map's starting view is drawn (or after 1.5 s): painting
+  // them first queues their raster ahead of the map's GL work on the GPU process.
+  const [uiReady, setUiReady] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setUiReady(true), 1500);
+    return () => clearTimeout(t);
+  }, []);
 
   const [labels, setLabels] = useState<MapLabel[]>([]);
   const [pois, setPois] = useState<MapPoi[]>([]);
@@ -92,6 +99,7 @@ export default function App() {
       onLoadingProgress: (text, pct) => {
         setLoading(pct >= 100 ? null : { text, pct });
       },
+      onViewComplete: () => setUiReady(true),
       onReady: (stats) => {
         setTotalSectors(stats.totalSectors);
         setRoadsReady(stats.roadsReady);
@@ -290,6 +298,7 @@ export default function App() {
         }}
       />
 
+      {uiReady && (<>
       <AreaOutlineOverlay ref={areaOutlineRef} visible={layers.countyOutlines} />
 
       {/* Crisp 3D-Projected Official Leonida Labels */}
@@ -364,8 +373,9 @@ export default function App() {
         onResetNorth={() => engineRef.current?.resetNorth()}
       />
 
+      </>)}
       {/* Progressive Loading Banner */}
-      {loading && (
+      {uiReady && loading && (
         <div
           className="gta-area-pill"
           style={{

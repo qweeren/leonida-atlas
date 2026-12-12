@@ -1,3 +1,4 @@
+import { takeBootResponse } from './boot';
 import type { RouteResult } from '../types/map';
 
 /**
@@ -72,7 +73,7 @@ export class RoadRouter {
 
   async load(url: string): Promise<boolean> {
     try {
-      const resp = await fetch(url);
+      const resp = await (takeBootResponse(url) ?? fetch(url));
       if (!resp.ok) return false;
       const buf = await resp.arrayBuffer();
       const view = new DataView(buf);

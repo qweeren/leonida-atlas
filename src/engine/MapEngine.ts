@@ -16,6 +16,7 @@ import type {
   SectorInfo,
   ThemeName,
 } from '../types/map';
+import type { PaletteTheme } from '../types/map';
 import {
   buildPaletteArray,
   createInteriorMaterial,
@@ -28,8 +29,8 @@ import {
   type OutlinePostUniforms,
 } from './shaders';
 import { fetchLmap, type ParsedLayerGroup } from './TileLoader';
-import { fetchJson, fetchJsonOptional } from './dataCache';
-import { takeBootContext } from './boot';
+import { fetchJson, fetchJsonOptional, prefetchBuffer } from './dataCache';
+import { peekEarly, takeMrtTarget, takeRenderer } from './boot';
 import { RoadRouter } from './Router';
 
 // Palette values are sRGB and the shaders write them unconverted, so keep them raw.
@@ -39,6 +40,7 @@ function rawColor(rgba: number[]): THREE.Color {
 
 export interface EngineCallbacks {
   onLoadingProgress?: (status: string, progress: number) => void;
+  onViewComplete?: () => void;
   onReady?: (stats: { overviewTris: number; totalSectors: number; roadsReady: boolean }) => void;
   onCameraMove?: (snap: CameraSnapshot) => void;
   onHover?: (info: HoverInfo | null) => void;
@@ -89,6 +91,55 @@ const KALAGA_INNER_R = 750;
 const KALAGA_OUTER_R = 1500;
 const KALAGA_MIN_DIST = 1650;
 const POI_SNAP_RADIUS_PX = 28;
+
+// Programs depend on the shader code and material flags, not on palette values, so every map
+// program can start compiling (in parallel, off the main thread) as soon as the bundle runs, with
+// placeholder colours; the engine's materials then reuse them from three.js's program cache.
+const PLACEHOLDER_THEME: PaletteTheme = {
+  fogColor: '#000000',
+  fogColorRgba: [0, 0, 0, 1],
+  fogTint: '#000000',
+  fogTintRgba: [0, 0, 0, 1],
+  rowsHex: [],
+  rowsRgba: [],
+};
+let prewarmed: Promise<unknown> | null = null;
+
+export function prewarmMapPrograms(): void {
+  const e = peekEarly();
+  if (!e || prewarmed) return;
+  const geo = precompileGeometry();
+  const palette = buildPaletteArray(PLACEHOLDER_THEME);
+  const world = new THREE.Scene();
+  const mats: THREE.Material[] = [createInteriorMaterial()];
+  for (let id = 0; id <= 16; id++) mats.push(createLayerMaterial(id, 0, palette, PLACEHOLDER_THEME, true));
+  for (const mat of mats) {
+    const m = new THREE.Mesh(geo, mat);
+    m.frustumCulled = false;
+    world.add(m);
+  }
+  const post = new THREE.Scene();
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), createOutlinePostMaterial(CAMERA_NEAR, CAMERA_FAR, false));
+  quad.frustumCulled = false;
+  post.add(quad);
+  const cam = new THREE.PerspectiveCamera(CAMERA_FOV, 1, CAMERA_NEAR, CAMERA_FAR);
+  e.renderer.setRenderTarget(e.target);
+  const a = e.renderer.compileAsync(world, cam);
+  e.renderer.setRenderTarget(null);
+  const b = e.renderer.compileAsync(post, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1));
+  prewarmed = Promise.all([a, b]).catch(() => {});
+}
+
+// A one-triangle stand-in with the map's vertex layout, for compiling ahead of the data.
+function precompileGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Int8Array(9), 3, true));
+  geo.setAttribute('aColor0', new THREE.BufferAttribute(new Uint8Array(12), 4, true));
+  geo.setAttribute('aColor1', new THREE.BufferAttribute(new Uint8Array(12), 4, true));
+  geo.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2]), 1));
+  return geo;
+}
 
 export class MapEngine {
   private container: HTMLElement;
@@ -209,6 +260,38 @@ export class MapEngine {
   private disposed = false;
   private lastStreamCheck = 0;
 
+  /**
+   * Requests the sectors the starting view will need as soon as the bundle runs, before the
+   * renderer exists. Uses the engine's own camera code on a bare instance, so the set is exactly
+   * the one the engine's view-first streaming asks for later.
+   */
+  static prefetchStartView(manifest: ManifestData, width: number, height: number): void {
+    const e = Object.create(MapEngine.prototype) as MapEngine;
+    e.target = new THREE.Vector3(-900, 0, -500);
+    e.desiredTarget = e.target.clone();
+    e.distance = e.desiredDistance = INITIAL_DISTANCE;
+    e.pitch = e.desiredPitch = 0.62;
+    e.bearing = e.desiredBearing = 0;
+    e.perspective3D = true;
+    e.autoTilt = true;
+    e.camera = new THREE.PerspectiveCamera(CAMERA_FOV, width / height, CAMERA_NEAR, CAMERA_FAR);
+    e.parseHashCamera();
+    e.pitch = e.computeAutoPitch(e.distance);
+    e.updateCameraPosition();
+    const m = new THREE.Matrix4().multiplyMatrices(e.camera.projectionMatrix, e.camera.matrixWorldInverse);
+    const f = new THREE.Frustum().setFromProjectionMatrix(m);
+    const box = new THREE.Box3();
+    const radius = Math.min(Math.max(e.distance * 0.9, 2800), 9500);
+    for (const s of manifest.sectors) {
+      const dx = 0.5 * (s.bboxMin[0] + s.bboxMax[0]) - e.target.x;
+      const dz = 0.5 * (s.bboxMin[2] + s.bboxMax[2]) - e.target.z;
+      if (dx * dx + dz * dz > radius * radius) continue;
+      box.min.fromArray(s.bboxMin);
+      box.max.fromArray(s.bboxMax);
+      if (f.intersectsBox(box)) prefetchBuffer(`/data/${s.file}`);
+    }
+  }
+
   constructor(container: HTMLElement, callbacks: EngineCallbacks = {}) {
     this.container = container;
     this.callbacks = callbacks;
@@ -226,15 +309,14 @@ export class MapEngine {
     const h = container.clientHeight || window.innerHeight;
     this.camera = new THREE.PerspectiveCamera(CAMERA_FOV, w / h, CAMERA_NEAR, CAMERA_FAR);
 
-    this.renderer = new THREE.WebGLRenderer({
-      ...takeBootContext(),
-      antialias: true,
-      powerPreference: 'high-performance',
-      logarithmicDepthBuffer: true,
-    });
+    this.renderer = takeRenderer();
     const dpr = Math.min(window.devicePixelRatio, 2);
-    this.renderer.setPixelRatio(dpr);
-    this.renderer.setSize(w, h);
+    // The early renderer is usually sized already; resizing again would reallocate the buffer.
+    const cur = this.renderer.getSize(new THREE.Vector2());
+    if (this.renderer.getPixelRatio() !== dpr || cur.x !== w || cur.y !== h) {
+      this.renderer.setPixelRatio(dpr);
+      this.renderer.setSize(w, h);
+    }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.autoClear = false;
     container.appendChild(this.renderer.domElement);
@@ -242,7 +324,7 @@ export class MapEngine {
     // Initialize 2-pass MRT render target + outline post-processing quad
     const rw = Math.max(1, Math.floor(w * dpr));
     const rh = Math.max(1, Math.floor(h * dpr));
-    this.mrtTarget = this.createMrtTarget(rw, rh);
+    this.mrtTarget = takeMrtTarget(rw, rh);
 
     this.outlinePostMaterial = createOutlinePostMaterial(CAMERA_NEAR, CAMERA_FAR, false);
     const postU = this.outlinePostMaterial.uniforms as OutlinePostUniforms;
@@ -261,24 +343,6 @@ export class MapEngine {
     if (location.hostname === "localhost") (window as unknown as { __atlas: MapEngine }).__atlas = this;
     this.initReticle();
     this.bindEvents();
-  }
-
-  private createMrtTarget(rw: number, rh: number): THREE.WebGLRenderTarget {
-    const depthTex = new THREE.DepthTexture(rw, rh);
-    depthTex.format = THREE.DepthFormat;
-    depthTex.type = THREE.UnsignedIntType;
-    depthTex.minFilter = THREE.NearestFilter;
-    depthTex.magFilter = THREE.NearestFilter;
-
-    return new THREE.WebGLRenderTarget(rw, rh, {
-      count: 2,
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      type: THREE.UnsignedByteType,
-      depthBuffer: true,
-      depthTexture: depthTex,
-    });
   }
 
   private initReticle(): void {
@@ -389,7 +453,6 @@ export class MapEngine {
     });
 
     this.updateSectorStreaming(true);
-    if (this.activeFetches === 0 && this.sectorQueue.length === 0 && this.sectorAdds.length === 0) this.markOnce('atlas:sectors-settled');
 
     return {
       manifest: this.manifest,
@@ -420,12 +483,9 @@ export class MapEngine {
   // same render target and attribute layout the real draws use, so no frame stalls on a compile when
   // a layer first fades in.
   private async precompile(): Promise<void> {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(new Int8Array(9), 3, true));
-    geo.setAttribute('aColor0', new THREE.BufferAttribute(new Uint8Array(12), 4, true));
-    geo.setAttribute('aColor1', new THREE.BufferAttribute(new Uint8Array(12), 4, true));
-    geo.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2]), 1));
+    // Usually already compiling since boot (prewarmMapPrograms); this then just finds them cached.
+    if (prewarmed) await prewarmed;
+    const geo = precompileGeometry();
     const world = new THREE.Scene();
     for (const mat of [...this.layerMaterials.values(), this.interiorMaterial]) {
       const m = new THREE.Mesh(geo, mat);
@@ -950,6 +1010,10 @@ export class MapEngine {
           this.benchBox.max.fromArray(c.sector.bboxMax);
           if (!this.benchFrustum.intersectsBox(this.benchBox)) c.d2 += 1e12;
         }
+        // Until the starting view is complete, nothing outside it competes for bandwidth or upload.
+        if (!this.marked.has('atlas:view-complete')) {
+          for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i].d2 >= 1e12) candidates.splice(i, 1);
+        }
         candidates.sort((a, b) => a.d2 - b.d2);
         for (const c of candidates) {
           this.pendingSectors.add(c.sector.file);
@@ -989,6 +1053,16 @@ export class MapEngine {
   }
 
   private addNextSector(): void {
+    // While the starting view loads nobody is moving the map, so every arrived sector goes in now;
+    // after that, one per frame keeps navigation smooth.
+    const batch = this.marked.has('atlas:view-complete') ? 1 : this.sectorAdds.length;
+    for (let i = 0; i < Math.max(batch, 1); i++) this.addOneSector();
+    if (this.marked.has('atlas:view-complete') && this.activeFetches === 0 && this.sectorQueue.length === 0 && this.sectorAdds.length === 0) {
+      this.markOnce('atlas:sectors-settled');
+    }
+  }
+
+  private addOneSector(): void {
     const next = this.sectorAdds.shift();
     if (next) {
       const { sector, groups } = next;
@@ -996,9 +1070,6 @@ export class MapEngine {
       this.loadedSectors.add(sector.file);
       this.pendingSectors.delete(sector.file);
       this.callbacks.onSectorsLoaded?.(this.loadedSectors.size, this.manifest.sectors.length);
-    }
-    if (this.marked.has('atlas:ready') && this.activeFetches === 0 && this.sectorQueue.length === 0 && this.sectorAdds.length === 0) {
-      this.markOnce('atlas:sectors-settled');
     }
   }
 
@@ -1195,6 +1266,8 @@ export class MapEngine {
     this.markOnce('atlas:first-frame');
     if (!this.marked.has('atlas:view-complete') && this.marked.has('atlas:ready') && this.viewSectorsLoaded()) {
       this.markOnce('atlas:view-complete');
+      this.callbacks.onViewComplete?.();
+      this.updateSectorStreaming(true); // now the sectors around the view
     }
     this.marksDrawn.push(...this.marksQueued);
     this.marksQueued.length = 0;

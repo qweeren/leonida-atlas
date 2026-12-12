@@ -8,6 +8,8 @@ import { extname, join, normalize, resolve } from 'node:path';
 const root = resolve('dist');
 const benchRoot = resolve('scripts/bench');
 const port = +(process.argv[2] || 4174);
+// --cache: let the browser cache everything (repeat-visit measurements); default is no-store.
+const cacheControl = process.argv.includes('--cache') ? 'public, max-age=31536000, immutable' : 'no-store';
 const types = {
   '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
   '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ttf': 'font/ttf',
@@ -26,7 +28,7 @@ createServer((req, res) => {
   res.writeHead(200, {
     'Content-Type': types[extname(file)] || 'application/octet-stream',
     'Content-Length': st.size,
-    'Cache-Control': 'no-store',
+    'Cache-Control': cacheControl,
   });
   createReadStream(file, { highWaterMark: 1 << 20 }).pipe(res);
 }).listen(port, 'localhost', () => console.log(`bench server http://localhost:${port}/`));
