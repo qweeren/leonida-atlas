@@ -689,6 +689,12 @@ export class MapEngine {
     this.callbacks.onCustomMarkersChange?.(this.customMarkers);
   }
 
+  /** The game's Set Destination: a route to the blip or spot under the cursor. */
+  setGpsDestinationAtHover(): void {
+    const pos = this.hoveredPoi ? this.hoveredPoi.pos : this.hasHoverPos ? this.lastHoverWorld : null;
+    if (pos) this.setGpsDestination(pos);
+  }
+
   toggleCustomMarkerAtHover(): void {
     const targetPos = this.hoveredPoi ? this.hoveredPoi.pos : this.hasHoverPos ? this.lastHoverWorld : [this.target.x, 0, this.target.z] as [number, number, number];
     const snapDist = Math.max(this.distance * 0.018, 25);

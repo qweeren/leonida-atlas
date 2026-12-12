@@ -16,7 +16,7 @@ export type Style = {
   fill?: Colour;
   gradient?: { rotation: number; stops: (Colour & { ratio: number })[] };
   stroke?: Colour & { thickness: number };
-  layout?: { width?: number };
+  layout?: { width?: number; height?: number };
 };
 export type Styles = Record<string, Style>;
 

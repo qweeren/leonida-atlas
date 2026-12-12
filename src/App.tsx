@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MapEngine } from './engine/MapEngine';
 import { HUD } from './components/HUD';
+import type { MapPrompt } from './components/PromptStrip';
 import { LabelsOverlay, type LabelsOverlayHandle } from './components/LabelsOverlay';
 import { AreaOutlineOverlay, type AreaOutlineOverlayHandle } from './components/AreaOutlineOverlay';
 import { BlipsOverlay, type BlipsOverlayHandle } from './components/BlipsOverlay';
@@ -118,9 +119,7 @@ export default function App() {
         setHover(info);
       },
       onMapClick: (pos, isShift) => {
-        if (isShift || gpsModeRef.current) {
-          engine.setGpsPoint(pos);
-        }
+        if (gpsModeRef.current && !isShift) engine.setGpsPoint(pos);
       },
       onRouteChange: (route, s, e) => {
         setGpsRoute(route);
@@ -177,6 +176,18 @@ export default function App() {
       return next;
     });
   }, []);
+
+  // The game's Recenter returns the camera to the player; with no player, to the default view.
+  const handleRecenter = useCallback(() => {
+    engineRef.current?.flyTo(-920, -560, 2400, undefined, 0);
+  }, []);
+
+  const prompts: MapPrompt[] = [
+    { label: 'MAP_PROMPT_RECENTER', keyName: 'Ctrl', enabled: true, onPress: handleRecenter },
+    { label: perspective3D ? 'MAP_PROMPT_2D_VIEW' : 'MAP_PROMPT_3D_VIEW', keyName: 'C', enabled: true, onPress: handleToggle3D },
+    { label: 'MAP_PROMPT_ADD_MARKER', keyName: 'Space', enabled: true, onPress: () => engineRef.current?.toggleCustomMarkerAtHover() },
+    { label: 'MAP_PROMPT_SET_DESTINATION', keyName: 'Shift', enabled: true, onPress: () => engineRef.current?.setGpsDestinationAtHover() },
+  ];
 
   const handleSetTheme = useCallback((next: ThemeName) => {
     setTheme(next);
@@ -277,14 +288,19 @@ export default function App() {
         });
       } else if (e.code === 'Equal' || e.code === 'NumpadAdd') engineRef.current?.zoomBy(0.74);
       else if (e.code === 'Minus' || e.code === 'NumpadSubtract') engineRef.current?.zoomBy(1.35);
+      // The PC build's map prompts: Ctrl recenter, C 2D / 3D view, Space add marker, Shift set
+      // destination (src/components/PromptStrip.tsx).
+      else if (e.repeat) return;
+      else if (e.code === 'ControlLeft' || e.code === 'ControlRight') handleRecenter();
+      else if (e.code === 'KeyC' && !e.ctrlKey && !e.metaKey) handleToggle3D();
       else if (e.code === 'Space') {
         e.preventDefault();
-        engineRef.current?.flyTo(-920, -560, 2400);
-      }
+        engineRef.current?.toggleCustomMarkerAtHover();
+      } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') engineRef.current?.setGpsDestinationAtHover();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleToggle3D, handleToggleTheme, nearbyFloors]);
+  }, [handleToggle3D, handleToggleTheme, handleRecenter, nearbyFloors]);
 
   return (
     <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden' }}>
@@ -338,90 +354,10 @@ export default function App() {
         onSelectLabel={handleSelectLabel}
       />
 
-      {/* GTA VI Pause Map HUD */}
-      <HUD
-        camera={camera}
-        hover={hover}
-        hoveredPoi={hoveredPoi}
-        theme={theme}
-        perspective3D={perspective3D}
-        autoTilt={autoTilt}
-        sunAzimuth={sunAzimuth}
-        layers={layers}
-        mapIndexOpen={mapIndexOpen}
-        nearbyFloors={nearbyFloors}
-        activeFloor={activeFloor}
-        customMarkersCount={customMarkersCount}
-        gpsMode={gpsMode}
-        gpsRoute={gpsRoute}
-        gpsStart={gpsStart}
-        gpsEnd={gpsEnd}
-        roadsReady={roadsReady}
-        sectorsLoaded={sectorsLoaded}
-        totalSectors={totalSectors}
-        onToggleMapIndex={() => setMapIndexOpen((v) => !v)}
-        onSelectFloor={handleSelectFloor}
-        onFlyPreset={handleFlyPreset}
-        onToggle3D={handleToggle3D}
-        onToggleTheme={handleToggleTheme}
-        onSetTheme={handleSetTheme}
-        onChangeLayers={handleChangeLayers}
-        onChangeAutoTilt={handleChangeAutoTilt}
-        onChangeSunAzimuth={handleChangeSunAzimuth}
-        onToggleGpsMode={() => setGpsMode((v) => !v)}
-        onClearGps={() => engineRef.current?.clearGps()}
-        onDemoRoute={handleDemoRoute}
-        onClearMarkers={() => engineRef.current?.clearCustomMarkers()}
-        onZoomIn={() => engineRef.current?.zoomBy(0.72)}
-        onZoomOut={() => engineRef.current?.zoomBy(1.38)}
-        onResetNorth={() => engineRef.current?.resetNorth()}
-      />
+      {/* Pause map screen UI from the game's data */}
+      <HUD hoveredPoi={hoveredPoi} perspective3D={perspective3D} prompts={prompts} />
 
       </>)}
-      {/* Progressive Loading Banner */}
-      {uiReady && loading && (
-        <div
-          className="gta-area-pill"
-          style={{
-            position: 'fixed',
-            top: '50%',
-            left: '50%',
-            transform: 'translate(-50%, -50%)',
-            zIndex: 50,
-            borderRadius: 16,
-            padding: '22px 28px',
-            minWidth: 320,
-            textAlign: 'center',
-          }}
-        >
-          <div
-            className="font-display"
-            style={{
-              fontSize: 18,
-              fontWeight: 800,
-              letterSpacing: '0.14em',
-              background: 'linear-gradient(90deg, #fd8ab4, #22e8cd)',
-              WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-              marginBottom: 8,
-            }}
-          >
-            LEONIDA ATLAS 3D
-          </div>
-          <div style={{ fontSize: 12, color: '#e6e6e6', marginBottom: 12 }}>{loading.text}</div>
-          <div style={{ width: '100%', height: 4, borderRadius: 99, background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
-            <div
-              style={{
-                width: `${loading.pct}%`,
-                height: '100%',
-                background: 'linear-gradient(90deg, #fd8ab4, #22e8cd)',
-                transition: 'width 200ms ease',
-              }}
-            />
-          </div>
-        </div>
-      )}
-
       {/* Error State */}
       {error && (
         <div

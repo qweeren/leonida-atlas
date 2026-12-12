@@ -127,6 +127,10 @@ APP_STYLES = [
     "DIVIDER_THEME_GRADIENT_CENTRAL",
     # Map index filter rail (SP_Filter_Toolbar > filter_toolbar_item): RECT_Filter_Background.
     "BLADE_PANEL_BACKGROUND_GRADIENT",
+    # Pause map prompt strip (notification_input_prompt: PROMPT_STRIP_ENTRY row, label, icon) and the
+    # header clock (SFZ_Tabs > VB_TopLeft > PRE_Clock).
+    "PROMPT_STRIP_ENTRY", "BUTTON_PROMPT_TEXT_NEUTRAL_ENABLED", "BUTTON_PROMPT_TEXT_NEUTRAL_DISABLED",
+    "BUTTON_PROMPT_ICON_ENABLED", "BUTTON_PROMPT_ICON_DISABLED", "OVERLAY_CLOCK",
 ]
 
 # Style conversions (uiBehaviorStyledState SourceID "<registry>+<name>"): PSO data.rpf@1c330000,
@@ -138,6 +142,13 @@ APP_CONVERSIONS = ["map+filter_toolbar_highlight", "map+filter_toolbar_icon_high
 
 # Text keys of the pause menu header tabs (SFZ_Tabs > STACK_TabGroups > TXT_Tab), in order.
 APP_TEXT = ["PLYRM_TAB_CHAR", "PLYRM_TAB_MAP", "PLYRM_TAB_BRIEF", "PLYRM_TAB_PROG"]
+
+# Pause map prompt labels, by text hash (key names unknown): the hints of the map screen's
+# uiScreenHotkeyBehavior items (IB_RESETMAPCAM, IB_USE3DMAP / IB_USE2DMAP, IB_ADD_PLAYER_MARKER,
+# IB_WAYPOINT). "Set Destination" has seven keys with the same text; any one serves.
+APP_TEXT_HASHES = {"MAP_PROMPT_RECENTER": 0xF856BACA, "MAP_PROMPT_3D_VIEW": 0x617FBFB9,
+                   "MAP_PROMPT_2D_VIEW": 0xF455E0A9, "MAP_PROMPT_ADD_MARKER": 0x9935D913,
+                   "MAP_PROMPT_REMOVE_MARKER": 0x4D206FDA, "MAP_PROMPT_SET_DESTINATION": 0x2A08F9DC}
 
 
 def joaat(s: str) -> int:
@@ -265,6 +276,7 @@ def main() -> None:
     raw = json.loads((ROOT / "work" / "meta" / "text" / "data" / "19be010.json").read_text(encoding="utf-8"))
     table = {int(k, 16): v for k, v in raw.get("strings", raw.get("entries", raw)).items() if isinstance(v, str)}
     texts = {k: table[joaat(k)] for k in APP_TEXT if joaat(k) in table}
+    texts.update({k: table[h] for k, h in APP_TEXT_HASHES.items() if h in table})
     (ROOT / "public" / "data" / "ui_text.json").write_text(json.dumps(texts, indent=1), encoding="utf-8")
     print(f"[ui] Wrote {len(texts)} UI strings.")
 
