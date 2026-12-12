@@ -130,6 +130,7 @@ export const MapIndexBlade: React.FC<MapIndexBladeProps> = ({
       return (
         p.name.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
+        (p.legend ?? "").toLowerCase().includes(q) ||
         p.tab.toLowerCase().includes(q)
       );
     });
@@ -139,7 +140,7 @@ export const MapIndexBlade: React.FC<MapIndexBladeProps> = ({
         kind: 'poi',
         key: `poi:${poi.id}`,
         name: poi.name,
-        sub: poi.category,
+        sub: poi.legend || poi.category,
         sprite: poi.sprite,
         color: poi.color || '#fd8ab4',
         poi,

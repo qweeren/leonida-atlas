@@ -169,6 +169,100 @@ def ensure_blip_textures(cfg: dict) -> Path:
     return raw_dir
 
 
+# Building-type code in an interior key (e.g. KY27B_BAR_1) -> (blip sprite, map index tab).
+# The codes and sprites are the game's; which code goes with which sprite is read off the
+# names (e.g. GUN interiors are Ammu-Nation, Black Eagle, Jackson Firearms ...).
+INTERIOR_CODE_BLIPS = {
+    "GUN": ("blip_store_gun", "weapons"),
+    "BRM": ("blip_store_gun", "weapons"),
+    "PWN": ("blip_store_pawn", "weapons"),
+    "CLT": ("blip_store_clothes", "customization"),
+    "SHO": ("blip_store_clothes", "customization"),
+    "TAT": ("blip_store_tattoo", "customization"),
+    "HAR": ("blip_store_barber", "customization"),
+    "JWL": ("blip_store_jewelry", "customization"),
+    "ELC": ("blip_store_electronics", "customization"),
+    "DEL": ("blip_store_food", "food"),
+    "FFD": ("blip_store_food_takeaway", "food"),
+    "LQR": ("blip_store_liquor", "food"),
+    "CNV": ("blip_store_convenience", "food"),
+    "BAR": ("blip_store_bar", "food"),
+    "CLB": ("blip_location_nightclub", "food"),
+    "GAS": ("blip_store_gas_station", "vehicles"),
+    "MOD": ("blip_store_mod_vehicle", "vehicles"),
+    "CSR": ("blip_store_car_showroom", "vehicles"),
+    "HNG": ("blip_location_hanger", "vehicles"),
+    "MOT": ("blip_location_hotel", "personal"),
+    "HOT": ("blip_location_hotel", "personal"),
+    "BNK": ("blip_location_bank", "opportunities"),
+    "PAY": ("blip_store_loans", "opportunities"),
+    "GYM": ("blip_activity_gym", "activities"),
+    "POL": ("blip_location_police_station", "exploration"),
+}
+
+# Places the game gives a sprite of their own (texture names in textures.rpf@9049010).
+NAMED_SPRITES = {
+    "LOCATION_RUSTYANCHOR_NAME": "blip_location_bar_rusty_anchor",
+    "LOCATION_AJAX_NAME": "blip_location_gym_ajax",
+    "LOCATION_NINE1NINE_NAME": "blip_location_nightclub_n1n",
+    "LOCATION_THEVAULT_NAME": "blip_location_nightclub_thevault",
+    "LOCATION_JACKOFHEARTS_NAME": "blip_location_nightclub_jackhearts",
+}
+
+
+def load_blip_legends(pso_path: Path, sprite_names: list[str], text: dict[int, str]) -> dict[str, str]:
+    """Blip styles (data.rpf@1c2b9000, table ef169b6900000102): sprite -> the legend name the
+    style gives it (e.g. blip_store_gun -> "Gun Store"), following each style's Parent."""
+    spr = {joaat(n): n for n in sprite_names}
+    styles = {e["Key"]: e["Item"] for e in json.loads(pso_path.read_text(encoding="utf-8"))["objects"]["ef169b6900000102"]}
+
+    def find(key: int, pick, depth: int = 0):
+        item = styles.get(key)
+        if not item or depth > 10:
+            return None
+        for comp in item["18526e8a"]:
+            got = pick(comp)
+            if got:
+                return got
+        return find(item["Parent"], pick, depth + 1)
+
+    def pick_sprite(c):
+        v = c.get("Value")
+        return spr.get(v) if isinstance(v, int) else None
+
+    def pick_text(c):
+        return next((text[v] for v in c.values() if isinstance(v, int) and v in text), None)
+
+    legends: dict[str, str] = {}
+    for key in styles:
+        sprite, legend = find(key, pick_sprite), find(key, pick_text)
+        if sprite and legend:
+            legends.setdefault(sprite, legend)
+    return legends
+
+
+def load_interior_names(cfg: dict) -> list[tuple[str, str, list[float]]]:
+    """common.rpf's GameShape__Data__LocationNameLoopkup, InteriorNames: (key, label, pos)."""
+    import re
+    out_dir = ROOT / "work" / "common_raw"
+    if not out_dir.exists():
+        print("[blips] Extracting common.rpf...")
+        subprocess.run([cfg["sixngExe"], "--game", cfg["gameDir"], "--work", cfg["sixngWorkDir"],
+                        "extract", "common.rpf", "-o", str(out_dir)], check=True)
+    xml = next(
+        t for f in out_dir.rglob("*.xml")
+        if "LocationNameLoopkup" in (t := f.read_text(encoding="utf-8", errors="ignore"))[:300]
+    )
+    sec = xml[xml.index("<InteriorNames>"):xml.index("</InteriorNames>")]
+    rows = []
+    for key, body in re.findall(r'<Item key="([^"]+)">(.*?)\n      </Item>', sec, re.S):
+        for label, x, y, z in re.findall(
+            r'<Name>(\w+)</Name>\s*<Pos x="([-\d.]+)" y="([-\d.]+)" z="([-\d.]+)"', body
+        ):
+            rows.append((key, label, [float(x), float(y), float(z)]))
+    return rows
+
+
 def classify_poi_label(label: str, colors: dict[str, str]) -> tuple[str, str, str, str]:
     """Return (category, tab, sprite, color) for a map_locations_poi label."""
     u = label.upper()
@@ -216,6 +310,7 @@ def make_poi(
         "tab": tab,
         "sprite": sprite,
         "color": color,
+        "legend": "",
         "pos": [round(rx, 2), round(rz, 2), round(-ry, 2)],
         "ragePos": [round(rx, 2), round(ry, 2), round(rz, 2)],
     }
@@ -345,6 +440,47 @@ def main() -> None:
             colors["COLOR_FRIENDLY"],
             avg,
         ))
+
+    # 3. Named interiors (shops, bars, hotels ...) from common.rpf, typed by their key's code.
+    import re
+    added = 0
+    for key, label, rage in load_interior_names(cfg):
+        m = re.match(r"[A-Z0-9]+_([A-Z]{3})_", key)
+        name = gxt.get(joaat(label))
+        if not m or m.group(1) not in INTERIOR_CODE_BLIPS or not name or name == "INVALID":
+            continue
+        sprite, tab = INTERIOR_CODE_BLIPS[m.group(1)]
+        sprite = NAMED_SPRITES.get(label, sprite)
+        dedup_key = (name, round(rage[0] / 50), round(rage[1] / 50))
+        if dedup_key in seen_poi:
+            continue
+        seen_poi.add(dedup_key)
+        # A named mod shop replaces the unnamed modshops/ node at the same place.
+        pois[:] = [p for p in pois if not (p["category"] == "modshop" and p["name"] == "Mod Shop"
+                   and abs(p["ragePos"][0] - rage[0]) < 60 and abs(p["ragePos"][1] - rage[1]) < 60)
+                   or sprite != "blip_store_mod_vehicle"]
+        pois.append(make_poi(f"int_{key.lower()}_{added}", name, m.group(1).lower(), tab, sprite + ".png", colors["COLOR_WHITE"], rage))
+        added += 1
+
+    # Legend names and sprite files for every POI.
+    sprite_names = [f.stem for f in raw_dir.glob("blip_*.png")]
+    legends = load_blip_legends(ROOT / "work" / "meta" / "pso" / "data" / "1c2b9000.json", sprite_names, gxt)
+    for p in pois:
+        stem = p["sprite"][:-4]
+        generic = INTERIOR_CODE_BLIPS.get(p["category"].upper(), ("",))[0]
+        p["legend"] = (legends.get(stem) or legends.get(stem.replace("blip_ambient_", "blip_"))
+                       or legends.get(stem.replace("blip_", "blip_ambient_", 1)) or legends.get(generic) or "")
+        src = raw_dir / p["sprite"]
+        if src.exists() and not (out_blips / p["sprite"]).exists():
+            shutil.copy2(src, out_blips / p["sprite"])
+            copied += 1
+    print(f"[blips] Added {added} named interiors; {sum(1 for p in pois if p['legend'])} POIs have a game legend.")
+
+    # One entry per id (map_locations_poi lists some places twice).
+    unique: dict[str, dict] = {}
+    for p in pois:
+        unique.setdefault(p["id"], p)
+    pois = list(unique.values())
 
     out_pois = ROOT / "public" / "data" / "pois.json"
     out_pois.write_text(json.dumps({"pois": pois}, indent=2, ensure_ascii=False), encoding="utf-8")

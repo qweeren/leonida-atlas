@@ -138,6 +138,7 @@ export interface MapPoi {
   tab: string;
   sprite: string;
   color: string;
+  legend?: string;                   // the game's blip legend name, e.g. "Gun Store"
   pos: [number, number, number];     // Three.js Y-up [x, y, z]
   ragePos: [number, number, number]; // RAGE Z-up [x, y, z]
 }

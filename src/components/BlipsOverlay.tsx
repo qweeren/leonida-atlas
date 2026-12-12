@@ -96,6 +96,24 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
     const ringRefs = useRef<(HTMLSpanElement | null)[]>([]);
     const cursorPosRef = useRef<{ x: number; y: number }>({ x: -9999, y: -9999 });
     const lastSnappedIdRef = useRef<string | null>(null);
+    const rootRef = useRef<HTMLDivElement | null>(null);
+
+    // Markers and the hover card take pointer events, so a wheel over them never reaches the
+    // map. Hand it to the map canvas under the cursor (same position, so zoom stays anchored).
+    useEffect(() => {
+      const root = rootRef.current;
+      if (!root) return;
+      const onWheel = (e: WheelEvent) => {
+        const canvas = document
+          .elementsFromPoint(e.clientX, e.clientY)
+          .find((el): el is HTMLCanvasElement => el instanceof HTMLCanvasElement);
+        if (!canvas) return;
+        e.preventDefault();
+        canvas.dispatchEvent(new WheelEvent('wheel', e));
+      };
+      root.addEventListener('wheel', onWheel, { passive: false });
+      return () => root.removeEventListener('wheel', onWheel);
+    }, [visible]);
     const hoverLockRef = useRef(false);
 
     const [snappedState, setSnappedState] = useState<{
@@ -251,6 +269,7 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
 
     return (
       <div
+        ref={rootRef}
         style={{
           position: 'fixed',
           inset: 0,
@@ -352,7 +371,7 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
                     color: '#fd8ab4',
                   }}
                 >
-                  {snappedState.poi.category}
+                  {snappedState.poi.legend || snappedState.poi.category}
                 </div>
               </div>
             </div>
