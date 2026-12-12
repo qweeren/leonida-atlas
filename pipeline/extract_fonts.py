@@ -306,6 +306,16 @@ def main() -> None:
             c = struct.unpack_from("<I", raw, o + 8)[0]
             fmap[ids[b]] = {"regular": names[a], "bold": names.get(c, "")}
     (OUT / "fontmap.json").write_text(json.dumps(fmap, indent=1), encoding="utf-8")
+    # One @font-face per font, family = the game's font name. --lh-<name> is the font's line
+    # height in em (ascent + descent, as Scaleform lays out lines before adding leading).
+    css = []
+    for f in fonts:
+        css.append(f"@font-face {{ font-family: '{f['name']}'; src: url('/fonts/{f['name']}.ttf') format('truetype'); }}")
+    css.append(":root {")
+    for f in fonts:
+        css.append(f"  --lh-{f['name']}: {round((f['ascent'] + f['descent']) / 20480, 5)};")
+    css.append("}")
+    (OUT / "fonts.css").write_text("\n".join(css) + "\n", encoding="utf-8")
     print(f"[fonts] Wrote {len(fonts)} fonts and {len(fmap)} $font ids to {OUT}.")
 
 

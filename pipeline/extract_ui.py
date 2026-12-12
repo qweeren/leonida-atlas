@@ -114,6 +114,70 @@ def rbf_to_xml(b: bytes) -> str:
     return re.sub(r"<(\w+)([^>\n]*)>\n\s*</\1>", r"<\1\2 />", "\n".join(out)) + "\n"
 
 
+# --- Styles -----------------------------------------------------------------------------------
+# Style sheet: PSO data.rpf@1c33f000, table ea4068ebebbc845f. Entry: 9d86e860 = joaat(style name),
+# 6fa8e478 = variants by 7c3938a2 (size class; 1 = default, 3/4 = larger UI text settings).
+# Property structs: 817f7129 text, 6909ec99 fill (2b97ae60: solid b9ff6d54 or gradient cb35f060),
+# 50465cd1 stroke, 8eb3d397 layout params. Colours are joaat(COLOR_*) into the palette 01c2a9000.
+APP_STYLES = [
+    "TOOLTIP_CARD_HORIZONTAL_GRADIENT", "TOOLTIP_CARD_LAYOUT_PARAMS", "MENU_SUBHEADER",
+    "HUD_TOOLTIP_CARD_TEXT", "MENU_TEXT_NEUTRAL_ENABLED",
+]
+
+
+def joaat(s: str) -> int:
+    h = 0
+    for c in s.lower().encode():
+        h = (h + c) & 0xFFFFFFFF
+        h = (h + (h << 10)) & 0xFFFFFFFF
+        h ^= h >> 6
+    h = (h + (h << 3)) & 0xFFFFFFFF
+    h ^= h >> 11
+    return (h + (h << 15)) & 0xFFFFFFFF
+
+
+def resolve_styles(names: list[str]) -> dict:
+    sheet = json.loads((ROOT / "work" / "meta" / "pso" / "data" / "1c33f000.json").read_text(encoding="utf-8"))
+    by_hash = {e["9d86e860"]: e for e in sheet["objects"]["ea4068ebebbc845f"]}
+    raw = (ROOT / "work" / "meta" / "toc_files" / "data" / "01c2a9000.pso").read_bytes()
+    palette = {struct.unpack_from("<I", raw, o)[0]: "#" + raw[o + 4:o + 7].hex() for o in range(0x40, 0x4F28, 20)}
+    fontmap = json.loads((ROOT / "public" / "fonts" / "fontmap.json").read_text(encoding="utf-8"))
+    font_ids = {joaat(k): v["regular"] for k, v in fontmap.items()}
+
+    def colour(c: dict) -> dict:
+        return {"color": palette.get(c["Color"], "#ff00ff"), "alpha": c["Alpha"] / 100}
+
+    out = {}
+    for name in names:
+        e = by_hash.get(joaat(name))
+        if not e:
+            print(f"[ui] style {name} not found")
+            continue
+        variant = min(e["6fa8e478"], key=lambda v: v["7c3938a2"])
+        st: dict = {}
+        for pr in variant["Properties"]:
+            kind = pr.get("_struct")
+            if kind == "817f7129":
+                st["text"] = {"font": font_ids.get(pr["4f77c288"], ""), "size": pr["PointSize"],
+                              "tracking": round(pr["5783f24c"], 3), "leading": pr["2baed8c4"],
+                              "maxLines": pr["b3ca61a2"], "wrap": bool(pr["8c176b32"]),
+                              "ellipsis": chr(pr["42ab6841"]) if pr["42ab6841"] not in (0, 65535) else ""}
+            elif kind == "6909ec99":
+                f = pr["2b97ae60"]
+                if f.get("_struct") == "cb35f060":
+                    st["gradient"] = {"rotation": f["Rotation"],
+                                      "stops": [{**colour(s), "ratio": s["Ratio"]} for s in f["b90290fe"]]}
+                else:
+                    st["fill"] = colour(f)
+            elif kind == "50465cd1":
+                st["stroke"] = {**colour(pr["2b97ae60"]), "thickness": pr["Thickness"]}
+            elif kind == "8eb3d397":
+                big = 3.0e38
+                st["layout"] = {k: v for k, v in pr["params"].items() if isinstance(v, float) and v < big}
+        out[name] = st
+    return out
+
+
 def main() -> None:
     cfg = load_config()
     raw_dir = UI_DIR / "rbf"
@@ -140,6 +204,10 @@ def main() -> None:
         index[rel] = f.stem
     (UI_DIR / "index.json").write_text(json.dumps(index, indent=1), encoding="utf-8")
     print(f"[ui] Wrote {len(index)} UI files to {xml_dir} ({bad} skipped).")
+    styles = resolve_styles(APP_STYLES)
+    dest = ROOT / "public" / "data" / "ui_styles.json"
+    dest.write_text(json.dumps(styles, indent=1), encoding="utf-8")
+    print(f"[ui] Wrote {len(styles)} resolved styles to {dest}.")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { MapPin, Navigation } from 'lucide-react';
+import { GameTooltipCard } from './GameTooltipCard';
 import type { MapPoi } from '../types/map';
 
 export interface BlipsOverlayHandle {
@@ -24,7 +24,6 @@ interface BlipsOverlayProps {
 }
 
 const tmpVec = new THREE.Vector3();
-const VICE_CITY_POS: [number, number, number] = [-920, 0, -560];
 const SNAP_RADIUS_PX = 28;
 const DEFAULT_PIP: [number, number] = [0.1, 0.4];
 
@@ -128,15 +127,12 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
       visible,
       activeTab,
       selectedPoiId,
-      cursorWorldPos,
       onSelectPoi,
-      onSetDestination,
       onHoveredPoiChange,
     },
     ref
   ) => {
     const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
-    const ringRefs = useRef<(HTMLSpanElement | null)[]>([]);
     const cursorPosRef = useRef<{ x: number; y: number }>({ x: -9999, y: -9999 });
     const lastSnappedIdRef = useRef<string | null>(null);
     const rootRef = useRef<HTMLDivElement | null>(null);
@@ -157,7 +153,6 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
       root.addEventListener('wheel', onWheel, { passive: false });
       return () => root.removeEventListener('wheel', onWheel);
     }, [visible]);
-    const hoverLockRef = useRef(false);
 
     const [snappedState, setSnappedState] = useState<{
       poi: MapPoi;
@@ -205,7 +200,6 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
 
           for (let i = 0; i < filteredPois.length; i++) {
             const el = itemRefs.current[i];
-            const ring = ringRefs.current[i];
             if (!el) continue;
 
             const poi = filteredPois[i];
@@ -216,7 +210,6 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
             if (mode === 'hidden') {
               el.style.opacity = '0';
               el.style.pointerEvents = 'none';
-              if (ring) ring.style.display = 'none';
               continue;
             }
             if (el.dataset.mode !== mode) el.dataset.mode = mode;
@@ -227,7 +220,6 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
             if (tmpVec.z < -1 || tmpVec.z > 1) {
               el.style.opacity = '0';
               el.style.pointerEvents = 'none';
-              if (ring) ring.style.display = 'none';
               continue;
             }
 
@@ -238,7 +230,6 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
             if (sx < 16 || sx > width - 16 || sy < 64 || sy > height - 16) {
               el.style.opacity = '0';
               el.style.pointerEvents = 'none';
-              if (ring) ring.style.display = 'none';
               continue;
             }
 
@@ -257,24 +248,14 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
             }
           }
 
-          // Update ring/snap classes directly on DOM
+          // Hovered / selected blip draws above the others.
           for (let i = 0; i < filteredPois.length; i++) {
             const el = itemRefs.current[i];
-            const ring = ringRefs.current[i];
-            if (!el || !ring) continue;
-            const isSnapped = i === bestIdx || selectedPoiId === filteredPois[i].id;
-            if (isSnapped) {
-              el.classList.add('gta-blip-snapped');
-              el.style.zIndex = '28';
-              ring.style.display = 'block';
-            } else {
-              el.classList.remove('gta-blip-snapped');
-              el.style.zIndex = '16';
-              ring.style.display = 'none';
-            }
+            if (!el) continue;
+            el.style.zIndex = i === bestIdx || selectedPoiId === filteredPois[i].id ? '28' : '16';
           }
 
-          if (!hoverLockRef.current) {
+          {
             const nextPoi = bestIdx >= 0 ? filteredPois[bestIdx] : null;
             const nextId = nextPoi ? nextPoi.id : null;
             if (nextId !== lastSnappedIdRef.current) {
@@ -302,18 +283,6 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
 
     if (!visible) return null;
 
-    const refOrigin = cursorWorldPos ?? VICE_CITY_POS;
-    const distMeters = snappedState
-      ? Math.hypot(
-          snappedState.poi.pos[0] - refOrigin[0],
-          snappedState.poi.pos[2] - refOrigin[2]
-        )
-      : 0;
-    const distLabel =
-      distMeters >= 1000
-        ? `${(distMeters / 1609.344).toFixed(2)} mi (${(distMeters / 1000).toFixed(1)} km)`
-        : `${Math.round(distMeters)} m`;
-
     return (
       <div
         ref={rootRef}
@@ -339,162 +308,12 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
             }}
           >
             <div className="gta-blip-inner">
-              <span
-                ref={(el) => {
-                  ringRefs.current[idx] = el;
-                }}
-                className="gta-blip-ring"
-                style={{ display: 'none' }}
-              />
               <PoiMarker poi={poi} />
             </div>
           </div>
         ))}
 
-        {/* Authentic GTA VI map_scripted_cursor_tag Hover Card */}
-        {snappedState && (
-          <div
-            className="gta-cursor-tag"
-            onMouseEnter={() => {
-              hoverLockRef.current = true;
-            }}
-            onMouseLeave={() => {
-              hoverLockRef.current = false;
-            }}
-            style={{
-              position: 'fixed',
-              left: Math.min(
-                Math.max(snappedState.sx + 20, 16),
-                window.innerWidth - 280
-              ),
-              top: Math.min(
-                Math.max(snappedState.sy - 28, 68),
-                window.innerHeight - 150
-              ),
-              width: 262,
-              padding: '10px 12px',
-              zIndex: 42,
-              pointerEvents: 'auto',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 6 }}>
-              <div
-                style={{
-                  width: 30,
-                  height: 30,
-                  borderRadius: 8,
-                  background: 'rgba(249, 249, 249, 0.08)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                <BlipIcon
-                  sprite={snappedState.poi.sprite}
-                  color={snappedState.poi.color || '#fd8ab4'}
-                  size={20}
-                />
-              </div>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div
-                  style={{
-                    fontSize: 13.5,
-                    fontWeight: 700,
-                    color: '#f9f9f9',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {snappedState.poi.name}
-                </div>
-                <div
-                  className="font-mono"
-                  style={{
-                    fontSize: 10,
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.08em',
-                    color: '#fd8ab4',
-                  }}
-                >
-                  {snappedState.poi.legend || snappedState.poi.category}
-                </div>
-              </div>
-            </div>
-
-            {snappedState.poi.description && (
-              <div style={{ fontSize: 12, lineHeight: 1.4, color: '#e2e8f0', marginBottom: 9 }}>
-                {snappedState.poi.description}
-              </div>
-            )}
-
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                fontSize: 11,
-                color: '#cbd5e1',
-                marginBottom: 9,
-              }}
-            >
-              <span>{cursorWorldPos ? 'From Cursor' : 'From Vice City'}</span>
-              <span className="font-mono" style={{ color: '#22e8cd', fontWeight: 600 }}>
-                {distLabel}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSetDestination(snappedState.poi);
-                }}
-                style={{
-                  flex: 1,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 6,
-                  padding: '6px 10px',
-                  borderRadius: 8,
-                  border: '1px solid rgba(34, 232, 205, 0.65)',
-                  background: 'rgba(34, 232, 205, 0.16)',
-                  color: '#f9f9f9',
-                  fontSize: 11.5,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                <Navigation size={12} color="#22e8cd" />
-                Set Destination
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectPoi(snappedState.poi);
-                }}
-                style={{
-                  padding: '6px 9px',
-                  borderRadius: 8,
-                  border: '1px solid rgba(249, 249, 249, 0.2)',
-                  background: 'rgba(249, 249, 249, 0.08)',
-                  color: '#e6e6e6',
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-                title="Focus camera on POI"
-              >
-                <MapPin size={12} />
-              </button>
-            </div>
-          </div>
-        )}
+        {snappedState && <GameTooltipCard poi={snappedState.poi} />}
       </div>
     );
   }
