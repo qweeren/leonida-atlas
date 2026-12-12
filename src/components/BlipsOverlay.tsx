@@ -95,8 +95,15 @@ const tinted = (url: string, color: string, size: number): React.CSSProperties =
   maskSize: 'contain',
 });
 
+// Blip size on the pause map: the screen height over the PauseMap view's BlipSizeRatioHD (40,
+// map_scripted_tab_map), times the sprite Size / 64 (all these sprites are 64) and the style's
+// base scale (blip style component bc99cbff; 1 when the style has none). Every layer (badge,
+// icon, dot) is drawn at this size; the textures carry their own padding.
+const BLIP_SIZE_RATIO_HD = 40;
+export const blipPx = (poi: MapPoi) => (window.innerHeight / BLIP_SIZE_RATIO_HD) * (poi.scale?.[0] ?? 1);
+
 // Map marker in the game's three states: icon (optionally on its badge), dot, hidden.
-const PoiMarker: React.FC<{ poi: MapPoi }> = ({ poi }) => {
+const PoiMarker: React.FC<{ poi: MapPoi; px: number }> = ({ poi, px }) => {
   const primary = poi.color || '#d9e6f9';
   const secondary = poi.color2 || '#111111';
   return (
@@ -104,18 +111,18 @@ const PoiMarker: React.FC<{ poi: MapPoi }> = ({ poi }) => {
       <span className="gta-blip-full">
         {poi.badge ? (
           <>
-            <span style={tinted('/data/blips/blip_location_bg.png', primary, 24)} />
+            <span style={tinted('/data/blips/blip_location_bg.png', primary, px)} />
             <span style={{ position: 'relative', display: 'flex' }}>
-              <BlipIcon sprite={poi.sprite} color={secondary} size={15} />
+              <BlipIcon sprite={poi.sprite} color={secondary} size={px} />
             </span>
           </>
         ) : (
           <span style={{ display: 'flex', filter: `drop-shadow(0 0 1px ${secondary}) drop-shadow(0 0 1px ${secondary})` }}>
-            <BlipIcon sprite={poi.sprite} color={primary} size={20} />
+            <BlipIcon sprite={poi.sprite} color={primary} size={px} />
           </span>
         )}
       </span>
-      <span className="gta-blip-dot" style={tinted('/data/blips/blip_store_pip.png', primary, 10)} />
+      <span className="gta-blip-dot" style={tinted('/data/blips/blip_store_pip.png', primary, px)} />
     </>
   );
 };
@@ -307,8 +314,11 @@ export const BlipsOverlay = forwardRef<BlipsOverlayHandle, BlipsOverlayProps>(
               onSelectPoi(poi);
             }}
           >
-            <div className="gta-blip-inner">
-              <PoiMarker poi={poi} />
+            <div
+              className="gta-blip-inner"
+              style={{ width: blipPx(poi), height: blipPx(poi), marginLeft: -blipPx(poi) / 2, marginTop: -blipPx(poi) / 2 }}
+            >
+              <PoiMarker poi={poi} px={blipPx(poi)} />
             </div>
           </div>
         ))}

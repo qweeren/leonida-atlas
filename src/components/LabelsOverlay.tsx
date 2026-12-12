@@ -1,4 +1,4 @@
-import React, { useImperativeHandle, useMemo, useRef, forwardRef } from 'react';
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from 'react';
 import * as THREE from 'three';
 import type { MapLabel, ThemeName } from '../types/map';
 
@@ -15,49 +15,30 @@ interface LabelsOverlayProps {
 
 const tmpVec = new THREE.Vector3();
 
-function getCategoryStyle(cat: MapLabel['category'], isDay: boolean): React.CSSProperties {
-  if (cat === 'landmark') {
-    return isDay
-      ? {
-          color: '#0b172a',
-          background: 'rgba(248, 252, 255, 0.86)',
-          borderColor: 'rgba(20, 48, 86, 0.28)',
-          textShadow: 'none',
-        }
-      : {
-          color: '#e8fdf8',
-          background: 'rgba(11, 14, 30, 0.78)',
-          borderColor: 'rgba(117, 234, 213, 0.36)',
-        };
-  }
-
-  if (isDay) {
-    if (cat === 'ocean' || cat === 'waterway') {
-      return {
-        color: '#0e3654',
-        textShadow: '0 1px 6px rgba(230, 248, 255, 0.92), 0 0 14px rgba(180, 235, 255, 0.75)',
-      };
-    }
-    return {
-      color: '#0d182b',
-      textShadow: '0 1px 5px rgba(255, 255, 255, 0.95), 0 0 12px rgba(255, 255, 255, 0.85)',
-    };
-  }
-
-  // Night / Radar Dark palette
-  if (cat === 'ocean' || cat === 'waterway') {
-    return { color: 'rgba(148, 194, 255, 0.88)' };
-  }
-  if (cat === 'state') {
-    return { color: 'rgba(248, 250, 255, 0.94)' };
-  }
-  if (cat === 'county') {
-    return { color: 'rgba(205, 222, 250, 0.90)' };
-  }
-  if (cat === 'city') {
-    return { color: '#ffffff' };
-  }
-  return { color: 'rgba(235, 242, 255, 0.94)' };
+// Text styles from the game: data.rpf@1c2fb000 table b798585d gives each label category its
+// UI style (public/data/map_label_styles.json, written by pipeline/extract_ui.py). Sizes are in
+// 2160-high units. The stroke is drawn outside the glyphs (paint-order), Thickness units wide.
+interface LabelStyle {
+  text: { font: string; size: number; tracking: number };
+  fill?: { color: string; alpha: number };
+  stroke?: { color: string; alpha: number; thickness: number };
+}
+const rgba = (c: { color: string; alpha: number }) => {
+  const n = parseInt(c.color.slice(1), 16);
+  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${c.alpha})`;
+};
+function gameLabelStyle(st: LabelStyle | undefined): React.CSSProperties {
+  if (!st) return {};
+  const u = window.innerHeight / 2160;
+  return {
+    fontFamily: `'${st.text.font}'`,
+    fontSize: st.text.size * u,
+    letterSpacing: st.text.tracking * u,
+    lineHeight: 1,
+    color: st.fill ? rgba(st.fill) : undefined,
+    WebkitTextStroke: st.stroke ? `${2 * st.stroke.thickness * u}px ${rgba(st.stroke)}` : undefined,
+    paintOrder: 'stroke fill',
+  };
 }
 
 function getTierPriority(cat: MapLabel['category']): number {
@@ -78,7 +59,10 @@ function getTierPriority(cat: MapLabel['category']): number {
 export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>(
   ({ labels, visible, theme, onSelectLabel }, ref) => {
     const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
-    const isDay = theme === 'day' || theme === 'radarDay';
+    const [styles, setStyles] = useState<Record<string, LabelStyle>>({});
+    useEffect(() => {
+      fetch('/data/map_label_styles.json').then((r) => r.json()).then(setStyles).catch(() => {});
+    }, []);
 
     // Pre-sort labels by tier priority so higher-tier labels win collision avoidance;
     // BOTH the projection loop and JSX map MUST iterate over this exact `sorted` array!
@@ -99,30 +83,13 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             if (!el) continue;
             const lb = sorted[i];
 
-            let zMin = lb.minZoom;
-            let zMax = lb.maxZoom;
-            if (lb.category === 'city') {
-              zMin = 0.012;
-              zMax = 0.30;
-            } else if (lb.category === 'state') {
-              zMin = 0.0;
-              zMax = 0.042;
-            } else if (lb.category === 'county') {
-              zMin = 0.008;
-              zMax = 0.068;
-            } else if (lb.category === 'district' || lb.category === 'town') {
-              zMin = Math.min(zMin, 0.042);
-              zMax = 0.44;
-            } else if (lb.category === 'landmark') {
-              zMin = 0.065;
-              zMax = 0.45;
-            } else if (lb.category === 'ocean') {
-              zMin = 0.0;
-              zMax = 0.14;
-            }
-
-            const fadeIn = THREE.MathUtils.smoothstep(zoomFactor, zMin * 0.72, zMin * 1.15 + 0.004);
-            const fadeOut = 1.0 - THREE.MathUtils.smoothstep(zoomFactor, zMax * 0.85, zMax * 1.25);
+            // The game's zoom band per label (minimap config 11f6827d), in normalised pause-map zoom
+            // (ZoomMin 0.04 .. ZoomMax 1.2), the same scale the blip bands use.
+            const zoomNorm = (zoomFactor - 0.04) / 1.16;
+            const zMin = lb.minZoom;
+            const zMax = lb.maxZoom;
+            const fadeIn = THREE.MathUtils.smoothstep(zoomNorm, zMin * 0.72, zMin * 1.15 + 0.004);
+            const fadeOut = 1.0 - THREE.MathUtils.smoothstep(zoomNorm, zMax * 0.85, zMax * 1.25);
             const alpha = fadeIn * fadeOut;
 
             if (alpha <= 0.03) {
@@ -209,7 +176,7 @@ export const LabelsOverlay = forwardRef<LabelsOverlayHandle, LabelsOverlayProps>
             className={`map-label label-${lb.category}`}
             style={{
               opacity: 0,
-              ...getCategoryStyle(lb.category, isDay),
+              ...gameLabelStyle(styles[lb.category]),
             }}
             title={`Fly to ${lb.name}`}
           >

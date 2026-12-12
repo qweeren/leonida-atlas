@@ -142,8 +142,10 @@ export interface MapPoi {
   group?: string;                    // blip group: store, store_priority, activity, property
   badge?: boolean;                   // drawn on the blip_location_bg badge (store_priority)
   pip?: [number, number];            // normalized zoom: dot below [1], hidden below [0]
-  color2?: string;
-  description?: string;              // the game's text for the place (label X_DESC)                   // secondary colour layer (badge glyph / icon edge)
+  color2?: string;                   // secondary colour layer (badge glyph / icon edge)
+  description?: string;              // the game's text for the place (label X_DESC)
+  scale?: number[];                  // blip style base scale + 5 per-map overrides (bc99cbff)
+  scaleRamp?: number[];              // [from, to, minScale, maxScale] (3b62c448); driver unknown, not applied
   pos: [number, number, number];     // Three.js Y-up [x, y, z]
   ragePos: [number, number, number]; // RAGE Z-up [x, y, z]
 }

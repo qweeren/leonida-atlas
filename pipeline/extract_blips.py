@@ -240,7 +240,8 @@ def load_blip_styles(pso_path: Path, sprite_names: list[str], text: dict[int, st
                        if c.get("_struct") == "7c8747c8" and c.get("Value") in spr), None)
         if not sprite or sprite in out:
             continue
-        info = {"legend": "", "group": "", "pip": None, "primary": "", "secondary": ""}
+        info = {"legend": "", "group": "", "pip": None, "primary": "", "secondary": "",
+                "scale": None, "scaleRamp": None}
         for st in chain(key):
             for c in st["18526e8a"]:
                 kind = c.get("_struct")
@@ -248,6 +249,14 @@ def load_blip_styles(pso_path: Path, sprite_names: list[str], text: dict[int, st
                     info["legend"] = next((text[v] for v in c.values() if isinstance(v, int) and v in text), "")
                 if kind == "7d76defe" and not info["group"]:
                     info["group"] = groups.get(c["Value"], "")
+                elif kind == "bc99cbff" and info["scale"] is None:
+                    # Base blip scale; the five other floats are per-map overrides (0 = use Value),
+                    # which map is which slot is unknown, so they are kept raw.
+                    info["scale"] = [round(c[k], 3) for k in
+                                     ("Value", "085f5980", "733c1f93", "857f5ef7", "9ef99826", "a59a6b5e")]
+                elif kind == "3b62c448" and info["scaleRamp"] is None:
+                    # MinScale..MaxScale between two thresholds (12c0a285, 2a6d5dd1); driver unknown.
+                    info["scaleRamp"] = [c["12c0a285"], c["2a6d5dd1"], round(c["MinScale"], 3), round(c["MaxScale"], 3)]
                 elif kind == "222638ac" and info["pip"] is None:
                     info["pip"] = pips.get(c["c5b87091"])
                 elif kind == "dee924e6":
@@ -585,6 +594,10 @@ def main() -> None:
             p["color"] = info["primary"]
         if info.get("secondary"):
             p["color2"] = info["secondary"]
+        if info.get("scale"):
+            p["scale"] = info["scale"]
+        if info.get("scaleRamp"):
+            p["scaleRamp"] = info["scaleRamp"]
         src = raw_dir / p["sprite"]
         if src.exists() and not (out_blips / p["sprite"]).exists():
             shutil.copy2(src, out_blips / p["sprite"])

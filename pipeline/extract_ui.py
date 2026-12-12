@@ -136,7 +136,7 @@ def joaat(s: str) -> int:
     return (h + (h << 15)) & 0xFFFFFFFF
 
 
-def resolve_styles(names: list[str]) -> dict:
+def resolve_styles(names: list[str], hashes: dict[str, int] | None = None) -> dict:
     sheet = json.loads((ROOT / "work" / "meta" / "pso" / "data" / "1c33f000.json").read_text(encoding="utf-8"))
     by_hash = {e["9d86e860"]: e for e in sheet["objects"]["ea4068ebebbc845f"]}
     raw = (ROOT / "work" / "meta" / "toc_files" / "data" / "01c2a9000.pso").read_bytes()
@@ -149,7 +149,7 @@ def resolve_styles(names: list[str]) -> dict:
 
     out = {}
     for name in names:
-        e = by_hash.get(joaat(name))
+        e = by_hash.get((hashes or {}).get(name, joaat(name)))
         if not e:
             print(f"[ui] style {name} not found")
             continue
@@ -208,6 +208,21 @@ def main() -> None:
     print(f"[ui] Wrote {len(index)} UI files to {xml_dir} ({bad} skipped).")
     styles = resolve_styles(APP_STYLES)
     dest = ROOT / "public" / "data" / "ui_styles.json"
+    # Map label text styles: minimap config (data.rpf@1c2fb000) table b798585d maps each label
+    # category (caa125cf 6c2ae706) to two UI styles, 78807d00 (the bright one) and 250eb718
+    # (a dimmed one; when the game uses it is unknown). Their names aren't known, only hashes.
+    cats = {4190834021: "state", 2593326049: "county", 1476648188: "region", 2247380414: "city",
+            239399568: "town", 2132380718: "island", 878673886: "district", 78689837: "landmark",
+            2253699734: "ocean", 1195976881: "waterway"}
+    mm = json.loads((ROOT / "work" / "meta" / "pso" / "data" / "1c2fb000.json").read_text(encoding="utf-8"))
+    label_hashes = {}
+    for it in mm["objects"]["b798585d00000101"]:
+        label_hashes[cats[it["Key"]]] = it["Item"]["78807d00"]
+        label_hashes[cats[it["Key"]] + "_dim"] = it["Item"]["250eb718"]
+    labels = resolve_styles(list(label_hashes), label_hashes)
+    (ROOT / "public" / "data" / "map_label_styles.json").write_text(json.dumps(labels, indent=1), encoding="utf-8")
+    print(f"[ui] Wrote {len(labels)} map label styles.")
+
     # Image styles: decode their texture from the UI texture pack (SixNG's `stickers --id` reads
     # any texture of the packs by its 64-bit id) to public/data/ui/<STYLE>.png.
     tex_dir = ROOT / "public" / "data" / "ui"
