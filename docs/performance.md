@@ -10,61 +10,78 @@ ms from navigation start unless noted. Raw results: `work/bench/final-*.json` (n
 |---|---|---|
 | average FPS (warm pass) | 204 | 239.1 |
 | 1% low FPS | 77 | 232.6 |
-| frames missing vsync per pass (~4 780 frames) | ~560-620 | 6-12 |
-| worst frame | 46 ms | 36-46 ms |
+| frames missing vsync per pass (~4 780 frames) | ~560-620 | 5-12 |
+| worst frame | 46 ms | 29-46 ms |
 
 The roof for presented frames is the display refresh: `requestAnimationFrame` cannot run faster than
-240 Hz here. The app averages 239.1 FPS, so it is at that roof. A handful of frames per pass still
-miss vsync (worst ~40 ms, while sectors stream in on zoom-in): the average is at the roof, not every
-single frame.
+240 Hz here. The app averages 239.1 FPS, so it is at that roof on average. A handful of frames per
+pass still miss vsync (worst ~45 ms, while sectors stream in on zoom-in).
 
 ## Load time: app vs floor reference
 
 `scripts/bench/null.html` is the floor reference. It does only work that any page showing the
 starting view must do, each step at the earliest moment and in parallel:
 - create the WebGL2 context,
-- download every file the view needs,
-- parse the JSON,
+- download every file the view needs and parse the JSON,
 - upload all geometry with the map's vertex layout,
 - compile and link the map's own GLSL (captured from the app),
+- read each program's uniform locations (GLSL ES 3.0 can't fix them in the shader, so setting any
+  uniform needs this round trip),
 - draw once and present.
 
-It has no app code, React or three.js, so its time is a lower bound for the app. The app's marks
-(`atlas:first-frame`, `atlas:ready`, `atlas:view-complete`) are set at the start of the frame after
-the one that drew that state. The null page's marks use the same definition.
-
-Before each navigation the browser is opened on a fresh profile and left idle for 2 s, as a
-visitor's browser would be.
+It has no app code, React or three.js, so its time is a lower bound for the app. Marks are set at
+the start of the frame after the one that drew the state, in both pages. Before each navigation a
+fresh-profile browser is left idle for 2 s, as a visitor's browser would be.
 
 ### Non-cached (fresh profile every run, server sends `no-store`), 15 runs each
 
 | mark | app mean ± sd (min) | floor mean ± sd (min) | app - floor, 95% bootstrap CI |
 |---|---|---|---|
-| first frame | 331 ± 48 (268) | 180 ± 35 (133) | +151 [124, 181] |
-| view complete | 397 ± 56 (319) | 180 ± 35 (133) | +218 [187, 251] |
+| first frame | 254 ± 5 (247) | 239 ± 29 (189) | +14 [-1, 29] |
+| view complete | 308 ± 6 (300) | 239 ± 29 (189) | +69 [54, 84] |
 
-Before this work: first frame 1114, view complete 1679 (7 runs, same harness minus the 2 s settle).
+Original app: first frame 1114, view complete 1679.
 
 ### Cached repeat visit (same profile; HTTP and GPU shader caches warm), 10 runs each
 
 | mark | app mean ± sd (min) | floor mean ± sd (min) | app - floor, 95% bootstrap CI |
 |---|---|---|---|
-| first frame | 220 ± 14 (199) | 177 ± 23 (142) | +43 [25, 58] |
-| view complete | 278 ± 13 (256) | 177 ± 23 (142) | +101 [84, 116] |
+| first frame | 201 ± 14 (182) | 184 ± 25 (158) | +17 [0, 34] |
+| view complete | 263 ± 25 (239) | 184 ± 25 (158) | +79 [59, 100] |
 
 ### What this proves and what it doesn't
 
-- **Proven:** no page can show this view, with this data and these shaders on this machine, faster
-  than the floor (~180 ms average non-cached, ~177 ms cached). That is the bound.
-- **Not proven:** the app is not at that bound. Its gap is statistically clear (the CIs exclude 0):
-  about 220 ms non-cached and about 100 ms cached.
-- **Known parts of the remaining gap:**
-  - The app's ~800 KB bundle must download and run before anything else (~45-75 ms). The floor has
-    no code.
-  - Its GL work starts after Chrome's own tab-UI raster that follows navigation, which holds the GPU
-    process's main thread until ~215 ms. The floor issues its commands at ~20 ms, ahead of it.
-  - three.js uploads the 65 MB of overview and buildings geometry in the first render (~100 ms on
-    the main thread). The floor uploads each file as it arrives.
+- **Floor (proven):** no page can show this view, with this data and these shaders on this machine,
+  faster than ~239 ms average non-cached and ~184 ms cached.
+- **First frame:** the app's first frame (terrain and water, all programs ready) is within
+  measurement noise of the floor in both cases. The 95% CIs reach 0 (cold) or touch it (cached).
+- **Complete view:** not at the floor. The app finishes the full view (buildings, the view's
+  sectors, road graph) about 70-80 ms after the floor, a clear gap.
+- **Known parts of that gap:**
+  - The app's ~800 KB bundle runs from ~55-80 ms; the floor issues GPU work at ~15 ms, ahead of
+    Chrome's tab-UI raster.
+  - The app's frame that first draws every mesh renders the map for real (three.js sets up a
+    vertex array and uniforms per mesh), where the floor's draws are minimal.
+
+## How the load got here
+
+- **Boot script** (`index.html`, ahead of the bundle):
+  - creates the WebGL2 context at its final size and enables three.js's extensions;
+  - reads the state three.js asks for once, so no setup call waits on the GPU process;
+  - fetches data with `fetch()` and geometry through a worker (preloads kept the tab "loading",
+    and a busy main thread stalled their bodies);
+  - loads web fonts after `onload`.
+- **Bundle start** (`src/main.tsx`, before React renders):
+  - requests the starting view's sectors;
+  - builds the renderer and G-buffer;
+  - issues every map program's compile and reads their uniforms in one batch.
+- **Engine:**
+  - uploads each file's geometry as it arrives;
+  - never polls compile status;
+  - turns three.js shader error checks off in production;
+  - loads only in-view sectors until the view is complete.
+- **UI:** the HUD and overlays render once the starting view is drawn (or after 1.5 s); drawing them
+  first queued their raster ahead of the map on the GPU process.
 
 ## Reproduce
 

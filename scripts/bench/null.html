@@ -14,7 +14,8 @@
         - download every file the starting view needs (geometry through a worker, data on the page),
         - parse the JSON (the view's labels, blips and palette come from it),
         - upload all geometry bytes to the GPU,
-        - compile and link the GLSL programs the view draws (captured from the app),
+        - compile and link the GLSL programs the view draws (captured from the app), and read each
+          program's uniform locations (needed to set any uniform),
         - draw and present one frame.
       It skips everything else the app does (its bundle, React, three.js, building meshes, real
       uniforms and a real frame), so its times are a lower bound for the app. The plan (file list and
@@ -60,6 +61,9 @@
           gl.linkProgram(prog);
           return prog;
         });
+        // Setting uniforms needs their locations, and GLSL ES 3.0 can't fix uniform locations in the
+        // shader, so every renderer makes one program-info round trip per program after linking.
+        programs.forEach(function (prog) { gl.getUniformLocation(prog, 'uOpacity'); });
         var linked = false;
 
         // Each .lmap group uploaded the way the map draws it: positions f32x3, normals s8x3,

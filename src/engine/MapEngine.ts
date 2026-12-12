@@ -105,6 +105,22 @@ const PLACEHOLDER_THEME: PaletteTheme = {
 };
 let prewarmed: Promise<unknown> | null = null;
 
+// Draws nothing: every vertex lands outside clip space. Drawing a mesh with it once makes three.js
+// send all of its buffers (indices included, which only upload at draw time) to the GPU, so geometry
+// can upload as each file arrives instead of all at once in the first real frame.
+let uploadMaterial: THREE.RawShaderMaterial | null = null;
+function getUploadMaterial(): THREE.RawShaderMaterial {
+  uploadMaterial ??= new THREE.RawShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: 'in vec3 position;\nvoid main() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }',
+    fragmentShader: 'precision lowp float;\nout vec4 c;\nvoid main() { c = vec4(0.0); }',
+    depthTest: false,
+    depthWrite: false,
+    colorWrite: false,
+  });
+  return uploadMaterial;
+}
+
 export function prewarmMapPrograms(): void {
   const e = peekEarly();
   if (!e || prewarmed) return;
@@ -119,15 +135,29 @@ export function prewarmMapPrograms(): void {
     world.add(m);
   }
   const post = new THREE.Scene();
+  const up = new THREE.Mesh(geo, getUploadMaterial());
+  up.frustumCulled = false;
+  post.add(up);
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), createOutlinePostMaterial(CAMERA_NEAR, CAMERA_FAR, false));
   quad.frustumCulled = false;
   post.add(quad);
   const cam = new THREE.PerspectiveCamera(CAMERA_FOV, 1, CAMERA_NEAR, CAMERA_FAR);
+  // compile() only issues the work (it runs on ANGLE's worker threads). Not compileAsync: its
+  // readiness polls are synchronous GPU round trips every 10 ms, each stalling the main thread
+  // while the GPU process is busy; the first real draw waits once if a program isn't done yet.
   e.renderer.setRenderTarget(e.target);
-  const a = e.renderer.compileAsync(world, cam);
+  e.renderer.compile(world, cam);
   e.renderer.setRenderTarget(null);
-  const b = e.renderer.compileAsync(post, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1));
-  prewarmed = Promise.all([a, b]).catch(() => {});
+  e.renderer.compile(post, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1));
+  // three.js reads each program's uniforms and attributes on first draw, a synchronous round trip
+  // that waits for everything queued before it. Read them now, back to back, while the queue holds
+  // only these compiles, instead of one by one in the first frame behind 65 MB of uploads.
+  for (const p of e.renderer.info.programs ?? []) {
+    const wp = p as unknown as { getUniforms(): unknown; getAttributes(): unknown };
+    wp.getUniforms();
+    wp.getAttributes();
+  }
+  prewarmed = Promise.resolve();
 }
 
 // A one-triangle stand-in with the map's vertex layout, for compiling ahead of the data.
@@ -413,7 +443,7 @@ export class MapEngine {
     // Sectors for the starting view stream alongside the overview rather than after it.
     this.updateSectorStreaming(true);
     // Shader programs compile (in parallel, off the draw path) while geometry is still downloading.
-    const compiled = this.precompile();
+    this.precompile();
 
     const [labJson, regRes, poiRes, intRes] = await Promise.all([labP.catch(() => ({ labels: [] })), regP, poiP, intP]);
     this.labels = labJson.labels || [];
@@ -431,10 +461,11 @@ export class MapEngine {
 
     this.callbacks.onLoadingProgress?.('Streaming 3D terrain & ocean geometry...', 35);
     const buildingsAdded = buildingsP.then((g) => {
+      this.preupload(g);
       if (!this.disposed) this.addGroupsToScene(g, 'buildings');
     });
+    overviewP.then((g) => this.preupload(g)).catch(() => {});
     const overviewGroups = await overviewP;
-    await compiled;
     this.addGroupsToScene(overviewGroups, 'overview');
 
     // Start render loop immediately
@@ -482,9 +513,8 @@ export class MapEngine {
   // Compiles every map program up front with KHR_parallel_shader_compile (compileAsync), against the
   // same render target and attribute layout the real draws use, so no frame stalls on a compile when
   // a layer first fades in.
-  private async precompile(): Promise<void> {
-    // Usually already compiling since boot (prewarmMapPrograms); this then just finds them cached.
-    if (prewarmed) await prewarmed;
+  /** Issues compiles for every map program (normally already done at boot, so found cached). */
+  private precompile(): void {
     const geo = precompileGeometry();
     const world = new THREE.Scene();
     for (const mat of [...this.layerMaterials.values(), this.interiorMaterial]) {
@@ -492,16 +522,10 @@ export class MapEngine {
       m.frustumCulled = false;
       world.add(m);
     }
-    try {
-      this.renderer.setRenderTarget(this.mrtTarget);
-      const a = this.renderer.compileAsync(world, this.camera);
-      this.renderer.setRenderTarget(null);
-      await Promise.all([a, this.renderer.compileAsync(this.postScene, this.postCamera)]);
-    } catch {
-      // Compiling on first draw still works.
-    } finally {
-      this.renderer.setRenderTarget(null);
-    }
+    this.renderer.setRenderTarget(this.mrtTarget);
+    this.renderer.compile(world, this.camera);
+    this.renderer.setRenderTarget(null);
+    this.renderer.compile(this.postScene, this.postCamera);
   }
 
   private updateInteriorPalette(): void {
@@ -1052,6 +1076,22 @@ export class MapEngine {
     this.marksQueued.push(name);
   }
 
+  private uploadScene = new THREE.Scene();
+
+  /** Sends these groups' buffers to the GPU now (see getUploadMaterial). */
+  private preupload(groups: ParsedLayerGroup[]): void {
+    if (this.disposed || groups.length === 0) return;
+    const mat = getUploadMaterial();
+    for (const g of groups) {
+      const m = new THREE.Mesh(g.geometry, mat);
+      m.frustumCulled = false;
+      this.uploadScene.add(m);
+    }
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.uploadScene, this.camera);
+    this.uploadScene.clear();
+  }
+
   private addNextSector(): void {
     // While the starting view loads nobody is moving the map, so every arrived sector goes in now;
     // after that, one per frame keeps navigation smooth.
@@ -1080,6 +1120,7 @@ export class MapEngine {
       fetchLmap(`/data/${sector.file}`)
         .then((groups) => {
           if (this.disposed) return;
+          this.preupload(groups);
           this.sectorAdds.push({ sector, groups });
         })
         .catch(() => {
