@@ -20,6 +20,31 @@ const OCT_ENCODE_GLSL = /* glsl */ `
   }
 `;
 
+// Logarithmic depth (renderer logarithmicDepthBuffer). The game resolves its coplanar
+// building detail with reversed-Z float depth; a plain 24-bit buffer at our near/far
+// z-fights on those faces, log depth gives sub-millimetre resolution at map distances.
+const LOGDEPTH_VS_PARS = /* glsl */ `
+  #ifdef USE_LOGDEPTHBUF
+  out float vFragDepth;
+  #endif
+`;
+const LOGDEPTH_VS = /* glsl */ `
+  #ifdef USE_LOGDEPTHBUF
+    vFragDepth = 1.0 + gl_Position.w;
+  #endif
+`;
+export const LOGDEPTH_FS_PARS = /* glsl */ `
+  #ifdef USE_LOGDEPTHBUF
+  uniform float logDepthBufFC;
+  in float vFragDepth;
+  #endif
+`;
+export const LOGDEPTH_FS = /* glsl */ `
+  #ifdef USE_LOGDEPTHBUF
+    gl_FragDepth = log2(vFragDepth) * logDepthBufFC * 0.5;
+  #endif
+`;
+
 export const MINIMAP_VERTEX_SHADER = /* glsl */ `
   in vec4 aColor0;
   in vec4 aColor1;
@@ -33,6 +58,7 @@ export const MINIMAP_VERTEX_SHADER = /* glsl */ `
   out vec4 vColor0;
   out vec4 vColor1;
   out float vOrigHeight;
+  ${LOGDEPTH_VS_PARS}
 
   void main() {
     vColor0 = aColor0;
@@ -53,6 +79,7 @@ export const MINIMAP_VERTEX_SHADER = /* glsl */ `
     vNormal = normalize(mat3(modelMatrix) * normal);
 
     gl_Position = projectionMatrix * viewMatrix * worldPos;
+    ${LOGDEPTH_VS}
   }
 `;
 
@@ -88,6 +115,7 @@ export const MINIMAP_FRAGMENT_SHADER = /* glsl */ `
   in vec4 vColor1;
   in float vOrigHeight;
 
+  ${LOGDEPTH_FS_PARS}
   layout(location = 0) out vec4 gColor;
   layout(location = 1) out vec4 gMeta;
 
@@ -103,6 +131,7 @@ export const MINIMAP_FRAGMENT_SHADER = /* glsl */ `
   }
 
   void main() {
+    ${LOGDEPTH_FS}
     if (uOpacity <= 0.005) discard;
 
     int colIdx = int(floor(vColor1.r * 255.0 / 10.0 + 0.5));
@@ -160,6 +189,7 @@ export const WATER_FRAGMENT_SHADER = /* glsl */ `
   in vec4 vColor1;
   in float vOrigHeight;
 
+  ${LOGDEPTH_FS_PARS}
   layout(location = 0) out vec4 gColor;
   layout(location = 1) out vec4 gMeta;
 
@@ -191,6 +221,7 @@ export const WATER_FRAGMENT_SHADER = /* glsl */ `
   }
 
   void main() {
+    ${LOGDEPTH_FS}
     if (uOpacity <= 0.005) discard;
 
     int colIdx = int(floor(vColor1.r * 255.0 / 10.0 + 0.5));
@@ -398,8 +429,8 @@ const OUTLINE_POST_FRAGMENT_SHADER = /* glsl */ `
   }
 
   float linearizeDepth(float d) {
-    float z = d * 2.0 - 1.0;
-    return (2.0 * uCameraNear * uCameraFar) / max(uCameraFar + uCameraNear - z * (uCameraFar - uCameraNear), 0.0001);
+    // Log depth: d = log2(1 + w) / log2(far + 1), w = view depth.
+    return exp2(d * log2(uCameraFar + 1.0)) - 1.0;
   }
 
   // Decoded from PS_OutlinesRender_a271fabf (map_FogWithOutlines).
@@ -520,6 +551,7 @@ const INTERIOR_VERTEX_SHADER = /* glsl */ `
     vec4 worldPos = modelMatrix * vec4(pos, 1.0);
     vNormal = normalize(mat3(modelMatrix) * normal);
     gl_Position = projectionMatrix * viewMatrix * worldPos;
+    ${LOGDEPTH_VS}
   }
 `;
 
@@ -533,12 +565,14 @@ const INTERIOR_FRAGMENT_SHADER = /* glsl */ `
   in vec4 vColor0;
   in vec4 vColor1;
 
+  ${LOGDEPTH_FS_PARS}
   layout(location = 0) out vec4 gColor;
   layout(location = 1) out vec4 gMeta;
 
   ${OCT_ENCODE_GLSL}
 
   void main() {
+    ${LOGDEPTH_FS}
     if (uOpacity <= 0.005) discard;
 
     int palIdx = clamp(int(floor(vColor1.r * 26.0 + 0.001)), 0, 9);

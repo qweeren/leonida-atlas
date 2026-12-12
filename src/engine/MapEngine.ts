@@ -219,6 +219,7 @@ export class MapEngine {
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
+      logarithmicDepthBuffer: true,
     });
     const dpr = Math.min(window.devicePixelRatio, 2);
     this.renderer.setPixelRatio(dpr);
@@ -246,6 +247,7 @@ export class MapEngine {
     this.postScene.add(quad);
 
     this.interiorMaterial = createInteriorMaterial();
+    if (location.hostname === "localhost") (window as unknown as { __atlas: MapEngine }).__atlas = this;
     this.initReticle();
     this.bindEvents();
   }

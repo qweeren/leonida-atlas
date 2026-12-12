@@ -191,8 +191,36 @@ class LayerBucket:
                 self.bmax[k] = pmax[k]
 
 
+def drop_overdrawn_triangles(b: "LayerBucket") -> int:
+    """Remove triangles that a later triangle in the same bucket covers exactly (same three
+    corners within 5 cm). The game draws them in one call and the later one wins the depth
+    tie; drawn twice here they z-fight (e.g. white base + coloured detail on HD buildings)."""
+    from array import array
+    pos = array("f", bytes(b.positions))
+    idx = b.indices
+    seen: set = set()
+    keep: list[int] = []
+    for t in range(len(idx) // 3 - 1, -1, -1):
+        corners = []
+        for k in range(3):
+            v = idx[t * 3 + k] * 3
+            corners.append((round(pos[v] * 20), round(pos[v + 1] * 20), round(pos[v + 2] * 20)))
+        key = tuple(sorted(corners))
+        if key in seen:
+            continue
+        seen.add(key)
+        keep.append(t)
+    dropped = len(idx) // 3 - len(keep)
+    if dropped:
+        keep.reverse()
+        b.indices = [idx[t * 3 + k] for t in keep for k in range(3)]
+    return dropped
+
+
 def write_lmap(path: Path, buckets: list[LayerBucket]) -> dict:
     valid = [b for b in buckets if b.vert_count > 0 and len(b.indices) > 0]
+    for b in valid:
+        drop_overdrawn_triangles(b)
     valid.sort(key=lambda b: b.layer_id)
     out = bytearray()
     out.extend(struct.pack("<4sIII", b"LMAP", 1, len(valid), 0))
