@@ -307,9 +307,11 @@ export function createLayerMaterial(
 
   // Fine vertical layering prevents Z-fighting across overlapping map strata
   let yOffset = 0.0;
-  if (layerId === 0) yOffset = -0.5;
-  else if (layerId === 1) yOffset = -0.15;
-  else if (layerId === 2) yOffset = 0.12;
+  // Water sits a little above sea-level terrain (shore verts are at 0.25) so ponds
+  // and lagoons cut into the land show as water instead of under it.
+  if (layerId === 0) yOffset = 0.3;
+  else if (layerId === 1) yOffset = 0.4;
+  else if (layerId === 2) yOffset = 0.5;
   else if (layerId === 3) yOffset = 0.0;
   else if (layerId === 4) yOffset = 0.12;
   else if (layerId === 7) yOffset = 0.35;  // local C/D streets
@@ -321,7 +323,7 @@ export function createLayerMaterial(
   else if (layerId === 11) yOffset = 0.50; // racetracks
   else if (layerId === 12) yOffset = 0.25; // tunnels
   else if (layerId === 15) yOffset = 0.90; // helipads
-  else if (layerId === 16) yOffset = -0.05;
+  else if (layerId === 16) yOffset = 0.45; // reflections, on the water
 
   const uniforms: LayerShaderUniforms = {
     uPalette: { value: sharedPalette },
