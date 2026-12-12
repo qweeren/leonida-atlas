@@ -1,4 +1,4 @@
-import type React from 'react';
+import React from 'react';
 
 /**
  * Game UI styles resolved from the style sheet PSO 1c33f000 (default size class) by
@@ -7,7 +7,7 @@ import type React from 'react';
  */
 
 export type TextStyle = {
-  font: string; size: number; tracking: number; leading: number;
+  font: string; bold?: string; size: number; tracking: number; leading: number;
   maxLines: number; wrap: boolean; ellipsis: string;
 };
 export type Colour = { color: string; alpha: number };
@@ -57,3 +57,13 @@ export const text = (st: Style, u: number): React.CSSProperties => {
     textOverflow: t.ellipsis ? 'ellipsis' : undefined,
   };
 };
+
+/** Game text markup: ~n~ is a line break and ~b~ toggles the style's bold face (fontmap's bold pair). */
+export function gameText(str: string, t: TextStyle): React.ReactNode[] {
+  let bold = false;
+  return str.split(/(~[nb]~)/).map((part, i) => {
+    if (part === '~n~') return React.createElement('br', { key: i });
+    if (part === '~b~') { bold = !bold; return null; }
+    return bold && t.bold ? React.createElement('span', { key: i, style: { fontFamily: `'${t.bold}'` } }, part) : part;
+  });
+}

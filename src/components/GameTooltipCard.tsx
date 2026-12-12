@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MapPoi } from '../types/map';
-import { background, loadStyles, text, type Styles } from './uiStyle';
+import { background, gameText, loadStyles, text, type Styles } from './uiStyle';
 
 /**
  * The pause map's tooltip card, built from the game's UI data (no invented styling):
@@ -96,7 +96,7 @@ export const GameTooltipCard: React.FC<{ poi: MapPoi }> = ({ poi }) => {
         </div>
         {/* TXT_Info: HUD_TOOLTIP_CARD_TEXT, top 8, bottom 4, max height 860 */}
         <div style={{ ...text(styles.HUD_TOOLTIP_CARD_TEXT, u), marginTop: 8 * u, marginBottom: 4 * u, maxHeight: 860 * u }}>
-          {poi.description}
+          {gameText(poi.description, styles.HUD_TOOLTIP_CARD_TEXT.text!)}
         </div>
       </div>
     </div>

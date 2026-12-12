@@ -158,6 +158,7 @@ def resolve_styles(names: list[str], hashes: dict[str, int] | None = None) -> di
     palette = {struct.unpack_from("<I", raw, o)[0]: "#" + raw[o + 4:o + 7].hex() for o in range(0x40, 0x4F28, 20)}
     fontmap = json.loads((ROOT / "public" / "fonts" / "fontmap.json").read_text(encoding="utf-8"))
     font_ids = {joaat(k): v["regular"] for k, v in fontmap.items()}
+    bold_ids = {joaat(k): v["bold"] for k, v in fontmap.items()}  # face the text markup ~b~ switches to
 
     def colour(c: dict) -> dict:
         return {"color": palette.get(c["Color"], "#ff00ff"), "alpha": c["Alpha"] / 100}
@@ -173,7 +174,7 @@ def resolve_styles(names: list[str], hashes: dict[str, int] | None = None) -> di
         for pr in variant["Properties"]:
             kind = pr.get("_struct")
             if kind == "817f7129":
-                st["text"] = {"font": font_ids.get(pr["4f77c288"], ""), "size": pr["PointSize"],
+                st["text"] = {"font": font_ids.get(pr["4f77c288"], ""), "bold": bold_ids.get(pr["4f77c288"], ""), "size": pr["PointSize"],
                               "tracking": round(pr["5783f24c"], 3), "leading": pr["2baed8c4"],
                               "maxLines": pr["b3ca61a2"], "wrap": bool(pr["8c176b32"]),
                               "ellipsis": chr(pr["42ab6841"]) if pr["42ab6841"] not in (0, 65535) else ""}
